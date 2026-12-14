@@ -6,10 +6,16 @@
   "defaults": {
     "texture.psd_composite": {"severity": "error"},
     "texture.psb": {"severity": "off"},
-    "texture.format": {"severity": "error", "params": {"allowed": ["png", "jpg", "tga", "psd", "tiff"]}},
+    "texture.format": {
+      "severity": "error",
+      "params": {"allowed": ["png", "jpg", "tga", "psd", "tiff"]}
+    },
     "texture.max_size": {"severity": "warning", "params": {"max": 4096}},
     "texture.min_size": {"severity": "off", "params": {"min": 16}},
-    "texture.power_of_two": {"severity": "warning", "note": "Unity can't compress or mipmap other sizes on every platform."},
+    "texture.power_of_two": {
+      "severity": "warning",
+      "note": "Unity can't compress or mipmap other sizes on every platform."
+    },
     "texture.multiple_of_4": {"severity": "off"},
     "texture.square": {"severity": "off"},
     "texture.bit_depth": {"severity": "warning", "params": {"allowed": [8], "palette": false}},

@@ -103,6 +103,16 @@ impl Node {
         text.push('\n');
         text
     }
+
+    /// The value in the house style, with a final newline, except that a non-empty array or
+    /// object at a path `breaks` names always puts each item on its own line, however short.
+    /// A path is the keys down to it, with `[]` for an array's item: `["types", "[]",
+    /// "conditions"]`. The root's path is empty.
+    pub fn to_json_breaking(&self, breaks: &dyn Fn(&[&str]) -> bool) -> String {
+        let mut text = layout_breaking(self, 0, 0, &mut Vec::new(), breaks);
+        text.push('\n');
+        text
+    }
 }
 
 impl From<serde_json::Value> for Node {
@@ -289,5 +299,45 @@ fn layout(node: &Node, indent: usize, lead: usize) -> String {
             format!("{{\n{}{end}}}", body.join(",\n"))
         }
         _ => line,
+    }
+}
+
+/// [`layout`], with the containers at the paths `breaks` names broken item by item.
+fn layout_breaking<'a>(
+    node: &'a Node,
+    indent: usize,
+    lead: usize,
+    path: &mut Vec<&'a str>,
+    breaks: &dyn Fn(&[&str]) -> bool,
+) -> String {
+    let pad = " ".repeat(indent + 2);
+    let end = format!("\n{}", " ".repeat(indent));
+    match node {
+        Node::Array(items) if !items.is_empty() && breaks(path) => {
+            let body: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    path.push("[]");
+                    let text = layout_breaking(item, indent + 2, 0, path, breaks);
+                    path.pop();
+                    format!("{pad}{text}")
+                })
+                .collect();
+            format!("[\n{}{end}]", body.join(",\n"))
+        }
+        Node::Object(entries) if !entries.is_empty() && breaks(path) => {
+            let body: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| {
+                    let key = format!("{}: ", quoted(k));
+                    path.push(k);
+                    let value = layout_breaking(v, indent + 2, width(&key), path, breaks);
+                    path.pop();
+                    format!("{pad}{key}{value}")
+                })
+                .collect();
+            format!("{{\n{}{end}}}", body.join(",\n"))
+        }
+        _ => layout(node, indent, lead),
     }
 }

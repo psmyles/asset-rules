@@ -9,10 +9,12 @@
 //!   defaults.
 //!
 //! [`RulesRepo::load`] reads a rules repository. Reading checks only the shape of each file; what
-//! the files say is checked by [`RulesRepo::problems`].
+//! the files say is checked by [`RulesRepo::problems`]. [`RulesRepo::save`] writes it back in the
+//! one house layout every tool uses.
 
 mod check;
 mod read;
+mod write;
 
 use std::collections::BTreeMap;
 use std::error::Error;

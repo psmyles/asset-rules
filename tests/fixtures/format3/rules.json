@@ -6,7 +6,15 @@
     {
       "label": "Third-party or editor-only",
       "conditions": [
-        {"attribute": "folder", "operator": "in", "values": ["Assets/Bakery", "Assets/External_Tools", "Assets/HoudiniEngineAssetCache", "Assets/Packages", "Assets/Plugins", "Assets/SceneTemplateAssets", "Assets/TextMesh Pro", "Assets/ThirdParty", "Assets/Wwise"]}
+        {
+          "attribute": "folder",
+          "operator": "in",
+          "values": [
+            "Assets/Bakery", "Assets/External_Tools", "Assets/HoudiniEngineAssetCache",
+            "Assets/Packages", "Assets/Plugins", "Assets/SceneTemplateAssets", "Assets/TextMesh Pro",
+            "Assets/ThirdParty", "Assets/Wwise"
+          ]
+        }
       ]
     },
     {
@@ -18,7 +26,11 @@
     {
       "label": "Baked lighting",
       "conditions": [
-        {"attribute": "name", "operator": "matches", "values": ["Lightmap-*", "ReflectionProbe-*", "*_LM[0-9]*", "*_LMA[0-9]*"]}
+        {
+          "attribute": "name",
+          "operator": "matches",
+          "values": ["Lightmap-*", "ReflectionProbe-*", "*_LM[0-9]*", "*_LMA[0-9]*"]
+        }
       ]
     }
   ],
