@@ -1,0 +1,22 @@
+{
+  "version": 3,
+  "category": "models",
+  "checker": "review3d-cli",
+  "formats": ["fbx", "obj"],
+  "defaults": {
+    "mesh.triangle_count": {"severity": "warning", "params": {"max": 50000}},
+    "skin.influences": {"severity": "warning", "params": {"max": 8}}
+  },
+  "types": [
+    {
+      "name": "Skinned mesh",
+      "mode": "enforce",
+      "conditions": [
+        {"attribute": "name", "operator": "starts_with", "values": ["SK_"]}
+      ],
+      "changes": {
+        "skin.influences": {"severity": "error", "params": {"max": 4}}
+      }
+    }
+  ]
+}

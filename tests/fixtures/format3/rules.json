@@ -1,0 +1,27 @@
+{
+  "version": 3,
+  "mode": "advise",
+  "check": ["Assets/**"],
+  "skip": [
+    {
+      "label": "Third-party or editor-only",
+      "conditions": [
+        {"attribute": "folder", "operator": "in", "values": ["Assets/Bakery", "Assets/External_Tools", "Assets/HoudiniEngineAssetCache", "Assets/Packages", "Assets/Plugins", "Assets/SceneTemplateAssets", "Assets/TextMesh Pro", "Assets/ThirdParty", "Assets/Wwise"]}
+      ]
+    },
+    {
+      "label": "Editor-only folders",
+      "conditions": [
+        {"attribute": "folder", "operator": "matches", "values": ["Assets/**/Editor/**"]}
+      ]
+    },
+    {
+      "label": "Baked lighting",
+      "conditions": [
+        {"attribute": "name", "operator": "matches", "values": ["Lightmap-*", "ReflectionProbe-*", "*_LM[0-9]*", "*_LMA[0-9]*"]}
+      ]
+    }
+  ],
+  "requires": {"fire-cli": "0.10.0", "review3d-cli": "0.11.0"},
+  "categories": ["textures", "models"]
+}

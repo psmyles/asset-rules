@@ -8,7 +8,11 @@
 //! does not know what a rule means: it hands each CLI the path of the rules file that applies,
 //! and the CLI parses that file and runs the checks.
 //!
-//! - [`Rules::load`] reads `rules.json`; [`Rules::check`] lists the problems in it, and
+//! - [`rules`] is rules format 3 (`rules.json` and `categories/<category>.json`):
+//!   [`rules::RulesRepo::load`] reads a rules repository, and
+//!   [`rules::RulesRepo::problems`] lists what makes it invalid. It replaces the format below,
+//!   which goes once nothing here uses it.
+//! - [`Rules::load`] reads `rules.json` version 2; [`Rules::check`] lists the problems in it, and
 //!   [`Rules::check_rules_files`] those in a checker's rules files, read against its catalog, for
 //!   each CLI's `rules check` command.
 //! - [`resolve`] says which type, profile, stage and rules file apply to a file; [`explain`]
@@ -29,17 +33,18 @@ mod explain;
 mod file;
 pub mod git;
 pub mod json;
+mod legacy;
 mod pattern;
 mod resolve;
 pub mod results;
-mod rules;
+pub mod rules;
 mod version;
 
 pub use check::{Level, Problem, ProblemKind};
 pub use explain::explain;
-pub use pattern::Pattern;
-pub use resolve::{Context, Resolution, Resolved, SkippedBy, StageFrom, resolve};
-pub use rules::{
+pub use legacy::{
     ANY_STAGE, BranchStage, CHECKERS, FileType, Mode, Profile, RULES_VERSION, Rules, RulesError,
     SKIP_VERSION, Skip, TOOLS,
 };
+pub use pattern::Pattern;
+pub use resolve::{Context, Resolution, Resolved, SkippedBy, StageFrom, resolve};

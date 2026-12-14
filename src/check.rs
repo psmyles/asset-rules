@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::Pattern;
 use crate::catalog::Catalog;
-use crate::rules::{ANY_STAGE, CHECKERS, Profile, Rules, SKIP_VERSION, TOOLS};
+use crate::legacy::{ANY_STAGE, CHECKERS, Profile, Rules, SKIP_VERSION, TOOLS};
 use crate::version::Version;
 
 /// How serious a [`Problem`] is.
