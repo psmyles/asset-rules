@@ -13,6 +13,7 @@
 //! one house layout every tool uses.
 
 mod check;
+mod condition;
 mod read;
 mod write;
 
@@ -31,6 +32,9 @@ use crate::json::Node;
 use crate::results::{Finding, Severity, ToolInfo, too_old};
 
 pub use check::{Level, Problem, ProblemKind};
+pub use condition::{
+    AssetPath, CompiledCondition, NoProperties, Outcome, Properties, PropertyValue, Tested,
+};
 
 /// The rules format version this crate reads and writes.
 pub const RULES_VERSION: u64 = 3;

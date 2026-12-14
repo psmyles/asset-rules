@@ -1,4 +1,4 @@
-//! Glob patterns: profile `names` and `paths`, and branch rules.
+//! Glob patterns: in conditions, `check`, and (in the old format) profiles and branch rules.
 
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Deserialize;
@@ -7,7 +7,7 @@ use serde::Deserialize;
 ///
 /// Every pattern is compiled the same way, on every platform, so every caller gets the same
 /// answer:
-/// - matching is case-sensitive;
+/// - matching is case-sensitive, unless made with [`Pattern::new`] to ignore case;
 /// - `*`, `?` and `[...]` never match `/`, and `**` matches across folders;
 /// - `\` escapes the next character (globset does this by default only on Unix).
 ///
@@ -22,8 +22,16 @@ pub struct Pattern {
 
 impl From<String> for Pattern {
     fn from(text: String) -> Pattern {
+        Pattern::new(text, false)
+    }
+}
+
+impl Pattern {
+    /// The pattern `text`, matched case-sensitively unless `ignore_case`.
+    pub fn new(text: impl Into<String>, ignore_case: bool) -> Pattern {
+        let text = text.into();
         let glob = GlobBuilder::new(&text)
-            .case_insensitive(false)
+            .case_insensitive(ignore_case)
             .literal_separator(true)
             .backslash_escape(true)
             .build()
