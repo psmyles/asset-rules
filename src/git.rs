@@ -122,7 +122,7 @@ impl Repo {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
     }
 
-    /// The context for [`resolve`](crate::resolve): this repository's root and branch.
+    /// Where files are checked: this repository's root and branch, as a [`crate::Context`].
     pub fn context(&self) -> io::Result<Context> {
         Ok(Context {
             repo_root: self.root.clone(),

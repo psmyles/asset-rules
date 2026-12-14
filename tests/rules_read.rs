@@ -165,6 +165,12 @@ fn a_file_of_the_wrong_shape_says_where() {
         ),
         "skip[0].conditions[0].attribute: \"path\" isn't an attribute: name, folder, extension or property"
     );
+    assert_eq!(
+        shape(
+            r#"{"version": 3, "mode": "advise", "categories": [], "skip": [{"conditions": [{"attribute": "name", "operator": "begins", "values": []}]}]}"#
+        ),
+        "skip[0].conditions[0].operator: \"begins\" isn't an operator"
+    );
     let category = |text: &str| match CategoryRules::parse(text) {
         Err(FileError::Shape { at, message }) => format!("{at}: {message}"),
         other => panic!("expected a shape error, got {other:?}"),

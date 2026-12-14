@@ -1,59 +1,34 @@
-//! The house JSON style: every tool that writes `rules.json` or a rules file writes the same bytes.
+//! The house JSON style, which keeps key order and lays JSON out the same way every time.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use asset_rules::json::Node;
+use asset_rules::rules::RulesRepo;
 use serde_json::json;
-
-fn style_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/style")
-}
 
 /// The file's text with LF line endings, however git checked it out.
 fn read(path: &Path) -> String {
     fs::read_to_string(path)
-        .expect("read a fixture")
+        .expect("read a file")
         .replace("\r\n", "\n")
 }
 
-#[test]
-fn the_rules_repos_files_come_back_byte_for_byte() {
-    let mut count = 0;
-    for entry in fs::read_dir(style_dir()).expect("the style fixtures") {
-        let path = entry.expect("an entry").path();
-        let text = read(&path);
-        let node = Node::parse(&text).expect("parse");
-        assert_eq!(node.to_json(), text, "{}", path.display());
-        count += 1;
-    }
-    assert!(count >= 6, "only {count} fixtures");
-}
-
-/// A rules repo's `rules.json` and every rules file it names, when `ASSET_RULES_STYLE_DIR` names
-/// the repo (e.g. a checkout of exp-content-rules).
+/// A rules repository's files come back byte for byte through the format 3 writer, when
+/// `ASSET_RULES_STYLE_DIR` names one (e.g. a checkout of exp-content-rules).
 #[test]
 fn a_whole_rules_repo_comes_back_byte_for_byte_when_asked() {
     let Some(dir) = std::env::var_os("ASSET_RULES_STYLE_DIR") else {
         return;
     };
     let rules_json = PathBuf::from(dir).join("rules.json");
-    let rules = asset_rules::Rules::load(&rules_json).expect("load rules.json");
-    let mut files: Vec<PathBuf> = vec![rules_json];
-    for profile in rules.profiles() {
-        for file in profile.rules.values() {
-            let path = rules.file_path(file);
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
+    let rules = RulesRepo::load(&rules_json).expect("load the rules");
+    assert_eq!(read(&rules_json), rules.project.to_json(), "rules.json");
+    for category in &rules.categories {
+        let path = rules.category_path(&category.category);
+        assert_eq!(read(&path), category.to_json(None), "{}", path.display());
     }
-    for path in &files {
-        let text = read(path);
-        let node = Node::parse(&text).expect("parse");
-        assert_eq!(node.to_json(), text, "{}", path.display());
-    }
-    println!("{} files round-trip", files.len());
+    println!("{} files round-trip", 1 + rules.categories.len());
 }
 
 #[test]

@@ -1,5 +1,11 @@
 # asset-rules - Work Plan
 
+**Status, 14 December 2026:** 0.3.0 (rules format 3, catalog format 2, results version 2) is
+phase 1 of Lookout's build plan (psmyles/lookout, `docs/PLAN.md`), which replaces what follows.
+The rest of this file is the history of 0.1 and 0.2, whose formats 0.3.0 no longer reads.
+
+# asset-rules - Work Plan
+
 **Status, 6 November 2026:** `v0.2.1` (item 16) is tagged and used by both CLIs and Rule Editor.
 `v0.2.0` (items 11-15) was the rule catalogs, for Rule Editor (the design is the rules repo's
 `docs/rule-editor-plan.md`); `v0.1.0` was items 1-10.

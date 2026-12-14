@@ -161,6 +161,13 @@ impl RulesRepo {
         out.list
     }
 
+    /// The errors among [`RulesRepo::problems`]: while there are any, a checker refuses the rules.
+    pub fn errors(&self, catalogs: &[&Catalog]) -> Vec<Problem> {
+        let mut problems = self.problems(catalogs);
+        problems.retain(|problem| problem.level() == Level::Error);
+        problems
+    }
+
     /// For each checker of a category whose catalog is among `catalogs`, the oldest version that
     /// reads these rules: the first that read the rules format, or that has a rule switched on
     /// or a property a condition uses, whichever is newest. What `requires` should ask for.
@@ -213,6 +220,49 @@ impl RulesRepo {
             }
         }
         out
+    }
+}
+
+/// What `<checker> rules check` prints: each problem on its own line, then how many there are.
+pub fn check_report(problems: &[Problem]) -> String {
+    let mut out = String::new();
+    for problem in problems {
+        out.push_str(&problem.to_string());
+        out.push('\n');
+    }
+    let errors = problems
+        .iter()
+        .filter(|p| p.level() == Level::Error)
+        .count();
+    let warnings = problems.len() - errors;
+    let count = |n: usize, word: &str| match n {
+        1 => format!("1 {word}"),
+        n => format!("{n} {word}s"),
+    };
+    out.push_str(&match (errors, warnings) {
+        (0, 0) => "No problems.".to_owned(),
+        (0, w) => format!("{}. The rules still work.", count(w, "warning")),
+        (e, 0) => format!(
+            "{}. The checkers refuse these rules until they're fixed.",
+            count(e, "error")
+        ),
+        (e, w) => format!(
+            "{} and {}. The checkers refuse these rules until the errors are fixed.",
+            count(e, "error"),
+            count(w, "warning")
+        ),
+    });
+    out.push('\n');
+    out
+}
+
+/// The exit code `<checker> rules check` gives: 2 with an error (the rules are wrong), 1 with
+/// only warnings, 0 with none.
+pub fn check_exit_code(problems: &[Problem]) -> u8 {
+    if problems.iter().any(|p| p.level() == Level::Error) {
+        2
+    } else {
+        u8::from(!problems.is_empty())
     }
 }
 

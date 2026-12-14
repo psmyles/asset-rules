@@ -10,10 +10,12 @@
 //!
 //! [`RulesRepo::load`] reads a rules repository. Reading checks only the shape of each file; what
 //! the files say is checked by [`RulesRepo::problems`]. [`RulesRepo::save`] writes it back in the
-//! one house layout every tool uses.
+//! one house layout every tool uses. [`explain`] says in words how a file is checked, and
+//! [`check_report`] is what a checker's `rules check` prints.
 
 mod check;
 pub(crate) mod condition;
+mod explain;
 mod matching;
 mod read;
 mod write;
@@ -32,10 +34,11 @@ use crate::digest::sha256;
 use crate::json::Node;
 use crate::results::{Finding, Severity, ToolInfo, too_old};
 
-pub use check::{Level, Problem, ProblemKind};
+pub use check::{Level, Problem, ProblemKind, check_exit_code, check_report};
 pub use condition::{
     AssetPath, CompiledCondition, NoProperties, Outcome, Properties, PropertyValue, Tested,
 };
+pub use explain::explain;
 pub use matching::{
     EffectiveSetting, FileMatch, Matched, MatchedCondition, Matcher, SkippedBy, effective_settings,
 };
