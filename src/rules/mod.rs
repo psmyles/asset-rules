@@ -14,6 +14,7 @@
 
 mod check;
 mod condition;
+mod matching;
 mod read;
 mod write;
 
@@ -34,6 +35,9 @@ use crate::results::{Finding, Severity, ToolInfo, too_old};
 pub use check::{Level, Problem, ProblemKind};
 pub use condition::{
     AssetPath, CompiledCondition, NoProperties, Outcome, Properties, PropertyValue, Tested,
+};
+pub use matching::{
+    EffectiveSetting, FileMatch, Matched, MatchedCondition, Matcher, SkippedBy, effective_settings,
 };
 
 /// The rules format version this crate reads and writes.
