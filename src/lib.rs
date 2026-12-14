@@ -9,19 +9,19 @@
 //! and the CLI parses that file and runs the checks.
 //!
 //! - [`rules`] is rules format 3 (`rules.json` and `categories/<category>.json`):
-//!   [`rules::RulesRepo::load`] reads a rules repository, and
-//!   [`rules::RulesRepo::problems`] lists what makes it invalid. It replaces the format below,
-//!   which goes once nothing here uses it.
-//! - [`Rules::load`] reads `rules.json` version 2; [`Rules::check`] lists the problems in it, and
-//!   [`Rules::check_rules_files`] those in a checker's rules files, read against its catalog, for
-//!   each CLI's `rules check` command.
+//!   [`rules::RulesRepo::load`] reads a rules repository, [`rules::RulesRepo::problems`] lists
+//!   what makes it invalid, read against the checkers' catalogs, [`rules::RulesRepo::matcher`]
+//!   says how each file is checked, and [`rules::RulesRepo::save`] writes it. It replaces the
+//!   format below, which goes once nothing here uses it.
+//! - [`Rules::load`] reads `rules.json` version 2, and [`Rules::check`] lists the problems in
+//!   it.
 //! - [`resolve`] says which type, profile, stage and rules file apply to a file; [`explain`]
 //!   says why, for each CLI's `rules explain` command.
 //! - [`results`] is the format both CLIs write with `--results`.
 //! - [`git`] lists the staged files, the branch, and where to read each file's staged content.
 //! - [`cache`] keeps each file's results entry until something that decides it changes.
-//! - [`catalog`] reads each checker's rule catalog, and checks rules files against it;
-//!   [`codegen`] generates the code a checker's `build.rs` makes from its catalog.
+//! - [`catalog`] reads each checker's rule catalog (format 2): the categories it provides and its
+//!   rules; [`codegen`] generates the code a checker's `build.rs` makes from its catalog.
 //! - [`json`] writes `rules.json` and rules files in the one style every tool uses.
 
 pub mod cache;

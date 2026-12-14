@@ -480,15 +480,15 @@ impl Found {
         }
     }
 
-    /// The finding's texts: the rule's, `base`'s and the case's, with the parameters in
+    /// The finding's texts: the rule's, `set`'s and the case's, with the parameters in
     /// `settings` and the measures filled in.
     pub fn texts(
         &self,
-        base: Option<&str>,
+        set: Option<&str>,
         settings: &::asset_rules::catalog::RuleSettings,
     ) -> ::asset_rules::catalog::FindingTexts {
         let rule = self.rule().rule();
-        rule.fill_texts(&rule.texts(base, self.case()), settings, &self.measures())
+        rule.fill_texts(&rule.texts(set, self.case()), settings, &self.measures())
     }
 }
 

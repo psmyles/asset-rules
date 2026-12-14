@@ -1,15 +1,12 @@
-//! Rule catalogs (format 1): reading, checking, defaults, texts, and rules files read against one.
+//! Rule catalogs (format 2): reading, checking, defaults, settings and texts.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use asset_rules::Rules;
 use asset_rules::catalog::{Catalog, CatalogError, fill, placeholders};
-use asset_rules::results::Severity;
+use asset_rules::rules::{EffectiveSetting, SettingSeverity};
 use serde_json::{Value, json};
-
-mod common;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,30 +45,67 @@ fn assert_has(problems: &[String], expected: &str) {
     );
 }
 
+/// An effective setting at Error with `params`.
+fn effective(params: &[(&str, Value)]) -> EffectiveSetting {
+    EffectiveSetting {
+        severity: SettingSeverity::Error,
+        params: params
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+        note: None,
+    }
+}
+
 /// A small catalog with every part, as TOML, for tests to change.
 const SMALL: &str = r#"
-catalog = 1
+catalog = 2
 tool = "fire-cli"
 
-[[category]]
+[rules_format]
+version = 3
+since = "0.7.0"
+
+[viewer]
+name = "Fire"
+program = "fire.exe"
+
+[[categories]]
+id = "textures"
+name = "Textures"
+formats = ["png", "jpg"]
+
+[[categories.properties]]
+id = "texture.has_alpha"
+title = "Has alpha"
+kind = "flag"
+source = "asset"
+
+[[rule_sets]]
 id = "size"
 title = "Size"
 
-[[rule]]
+[[rule_sets]]
+id = "format"
+title = "Format"
+
+[[rules]]
 id = "texture.max_size"
-category = "size"
+category = "textures"
+rule_set = "size"
 since = "0.7.0"
 title = "Too large"
+description = "Either side is larger than the largest side allowed."
 what = "This image is {width}×{height}. The most allowed is {max}×{max}."
 why = "Big textures cost memory."
 how = "Scale it down to {max} pixels."
 measures = ["width", "height"]
 
-[rule.default]
-enabled = false
+[rules.default]
+on = false
 severity = "error"
 
-[[rule.param]]
+[[rules.params]]
 key = "max"
 kind = "count"
 unit = "px"
@@ -80,24 +114,26 @@ max = 16384
 default = 4096
 label = "Largest side"
 
-[[rule]]
+[[rules]]
 id = "texture.format"
-category = "size"
+category = "textures"
+rule_set = "format"
 since = "0.7.0"
 title = "Format not allowed"
+description = "The file is in a format that isn't allowed."
 what = "This is {a_label} file. Allowed: {allowed}."
 why = "Agreed formats only."
 how = "Save it as {target}."
 measures = ["a_label", "target"]
 
-[rule.default]
-enabled = true
+[rules.default]
+on = true
 severity = "error"
 
-[rule.case.unity_cant_read]
+[rules.cases.unity_cant_read]
 why = "Unity can't read it."
 
-[[rule.param]]
+[[rules.params]]
 key = "allowed"
 kind = "choices"
 default = ["png", "jpg"]
@@ -121,45 +157,10 @@ fn small_with(from: &str, to: &str) -> Catalog {
 
 #[test]
 fn both_drafts_have_no_problems() {
-    assert_eq!(problems(&fire(), Some("0.7.0")), Vec::<String>::new());
-    assert_eq!(problems(&review(), Some("0.9.0")), Vec::<String>::new());
+    assert_eq!(problems(&fire(), Some("0.10.0")), Vec::<String>::new());
+    assert_eq!(problems(&review(), Some("0.11.0")), Vec::<String>::new());
     assert_eq!(fire().rules.len(), 14);
     assert_eq!(review().rules.len(), 43);
-}
-
-#[test]
-fn the_rules_repos_files_have_no_problems_against_their_catalogs() {
-    let (fire, review) = (fire(), review());
-    let mut count = 0;
-    for entry in fs::read_dir(fixture("style")).expect("style fixtures") {
-        let path = entry.expect("entry").path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let catalog = if name.starts_with("textures-") {
-            &fire
-        } else if name.starts_with("models-") {
-            &review
-        } else {
-            continue;
-        };
-        let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        let found = catalog.check_rules_file(&doc);
-        assert!(found.is_empty(), "{name}: {found:#?}");
-        count += 1;
-    }
-    assert!(count >= 5);
-}
-
-#[test]
-fn a_rules_repo_has_no_problems_against_the_catalogs_when_asked() {
-    // ASSET_RULES_STYLE_DIR: a rules repo checkout, as in tests/json.rs.
-    let Some(dir) = std::env::var_os("ASSET_RULES_STYLE_DIR") else {
-        return;
-    };
-    let rules = Rules::load(&PathBuf::from(dir).join("rules.json")).unwrap();
-    for catalog in [fire(), review()] {
-        let found = rules.check_rules_files(&catalog);
-        assert!(found.is_empty(), "{}: {found:#?}", catalog.tool);
-    }
 }
 
 #[test]
@@ -177,9 +178,9 @@ fn json_round_trips_with_the_tools_version() {
 
 #[test]
 fn another_format_is_refused() {
-    let error = Catalog::from_toml("catalog = 2\ntool = \"x\"").unwrap_err();
+    let error = Catalog::from_toml("catalog = 1\ntool = \"x\"").unwrap_err();
     assert!(
-        matches!(error, CatalogError::Version(Some(ref v)) if v == "2"),
+        matches!(error, CatalogError::Version(Some(ref v)) if v == "1"),
         "{error}"
     );
     assert!(matches!(
@@ -187,7 +188,7 @@ fn another_format_is_refused() {
         CatalogError::Version(None)
     ));
     assert!(matches!(
-        Catalog::from_toml("catalog = 1\n[[rule]]\nid = 3").unwrap_err(),
+        Catalog::from_toml("catalog = 2\n[[rules]]\nid = 3").unwrap_err(),
         CatalogError::Shape(_)
     ));
     assert!(matches!(
@@ -197,23 +198,23 @@ fn another_format_is_refused() {
 }
 
 #[test]
-fn defaults_differ_per_base_where_the_catalog_says() {
+fn defaults_differ_per_set_where_the_catalog_says() {
     let review = review();
     let unit = review.rule("scene.unit").expect("scene.unit");
     let unity = unit.defaults(Some("unity"));
     let unreal = unit.defaults(Some("unreal"));
     let generic = unit.defaults(Some("generic"));
-    assert_eq!((unity.enabled, unity.severity), (true, Severity::Info));
+    assert_eq!(unity.severity, SettingSeverity::Info);
     assert_eq!(unity.params["target"], json!(1.0));
-    assert_eq!((unreal.enabled, unreal.severity), (true, Severity::Warning));
+    assert_eq!(unreal.severity, SettingSeverity::Warning);
     assert_eq!(unreal.params["target"], json!(0.01));
-    assert!(!generic.enabled);
-    // A base the catalog doesn't have, or none, gives the shared defaults.
+    assert!(!generic.is_on());
+    // A set the category doesn't offer, or none, gives the shared defaults.
     assert_eq!(unit.defaults(None), unit.defaults(Some("godot")));
 }
 
 #[test]
-fn texts_come_from_the_rule_then_its_base_then_the_case() {
+fn texts_come_from_the_rule_then_its_set_then_the_case() {
     let review = review();
     let unit = review.rule("scene.unit").unwrap();
     assert!(
@@ -240,7 +241,7 @@ fn texts_come_from_the_rule_then_its_base_then_the_case() {
 fn texts_are_filled_from_parameters_and_measures() {
     let small = small();
     let rule = small.rule("texture.max_size").unwrap();
-    let settings = rule.settings(None, Some(&json!({ "params": { "max": 2048 } })));
+    let settings = rule.settings(Some(&effective(&[("max", json!(2048))])));
     let measures = BTreeMap::from([("width", "4096".to_owned()), ("height", "4096".to_owned())]);
     let texts = rule.fill_texts(&rule.texts(None, None), &settings, &measures);
     assert_eq!(
@@ -250,10 +251,7 @@ fn texts_are_filled_from_parameters_and_measures() {
     assert_eq!(texts.how, "Scale it down to 2048 pixels.");
 
     let format = small.rule("texture.format").unwrap();
-    let settings = format.settings(
-        None,
-        Some(&json!({ "params": { "allowed": ["PNG", "jpeg"] } })),
-    );
+    let settings = format.settings(Some(&effective(&[("allowed", json!(["PNG", "jpeg"]))])));
     assert_eq!(settings.params["allowed"], json!(["png", "jpg"]));
     let texts = format.fill_texts(&format.texts(None, None), &settings, &BTreeMap::new());
     assert_eq!(texts.what, "This is {a_label} file. Allowed: PNG, JPEG.");
@@ -278,117 +276,28 @@ fn placeholders_and_fill_handle_braces() {
 fn settings_are_read_leniently() {
     let small = small();
     let rule = small.rule("texture.max_size").unwrap();
-    let settings = rule.settings(
-        None,
-        Some(&json!({
-            "enabled": true,
-            "severity": "warning",
-            "params": { "max": "big", "unknown": 3 },
-            "note": "Quest budget."
-        })),
-    );
-    assert!(settings.enabled);
-    assert_eq!(settings.severity, Severity::Warning);
+    let mut setting = effective(&[("max", json!("big")), ("unknown", json!(3))]);
+    setting.severity = SettingSeverity::Warning;
+    setting.note = Some("Quest budget.".to_owned());
+    let settings = rule.settings(Some(&setting));
+    assert!(settings.is_on());
+    assert_eq!(settings.severity, SettingSeverity::Warning);
     // The value of the wrong kind keeps the default; the unknown parameter is passed over.
     assert_eq!(
         settings.params,
         BTreeMap::from([("max".to_owned(), json!(4096))])
     );
     assert_eq!(settings.note.as_deref(), Some("Quest budget."));
-    // Not listed: the defaults.
-    assert_eq!(rule.settings(None, None), rule.defaults(None));
-}
-
-#[test]
-fn a_listed_rule_is_on_unless_it_says_otherwise() {
-    let small = small();
-    let rule = small.rule("texture.max_size").unwrap();
-    assert!(!rule.defaults(None).enabled, "the fixture's default is off");
-    assert!(rule.settings(None, Some(&json!({}))).enabled);
-    assert!(
-        rule.settings(None, Some(&json!({ "severity": "warning" })))
-            .enabled
-    );
-    assert!(
-        !rule
-            .settings(None, Some(&json!({ "enabled": false })))
-            .enabled
-    );
-}
-
-#[test]
-fn an_entry_that_cant_be_read_takes_the_defaults_whole() {
-    let small = small();
-    let rule = small.rule("texture.max_size").unwrap();
-    for entry in [
-        json!("on"),
-        json!({ "severity": "catastrophic", "params": { "max": 2048 } }),
-        json!({ "enabled": "yes" }),
-        json!({ "params": [2048] }),
-        json!({ "note": 3 }),
-    ] {
-        assert_eq!(
-            rule.settings(None, Some(&entry)),
-            rule.defaults(None),
-            "{entry}"
-        );
-    }
-    // A value out of range keeps the default; the rest of the entry still applies.
-    let settings = rule.settings(None, Some(&json!({ "params": { "max": 0 } })));
-    assert!(settings.enabled);
+    // A rule the rules don't mention is off, with the catalog's parameters.
+    let off = rule.settings(None);
+    assert_eq!(off.severity, SettingSeverity::Off);
+    assert_eq!(off.params, rule.defaults(None).params);
+    // A parameter the rules leave out takes the catalog's default; "" is no note.
+    let mut setting = effective(&[]);
+    setting.note = Some(String::new());
+    let settings = rule.settings(Some(&setting));
     assert_eq!(settings.params["max"], json!(4096));
-}
-
-#[test]
-fn a_rules_file_is_checked_strictly() {
-    let small = small();
-    let doc = json!({
-        "version": 1,
-        "generator": "hand-written",
-        "profile": {
-            "name": "Test",
-            "base": "unity",
-            "rules": {
-                "texture.max_sise": { "enabled": false },
-                "texture.max_size": {
-                    "severity": "fatal",
-                    "params": { "max": 0, "maximum": 2 },
-                    "colour": "red"
-                },
-                "texture.format": {
-                    "enabled": "yes",
-                    "params": { "allowed": ["PNG", "jfif", "webp"] },
-                    "note": 3
-                }
-            }
-        }
-    });
-    let found: Vec<String> = small
-        .check_rules_file(&doc)
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    for expected in [
-        "profile.base: fire-cli has no default sets",
-        "rules[\"texture.max_sise\"]: fire-cli has no rule \"texture.max_sise\"",
-        "severity \"fatal\" isn't error, warning or info",
-        "rules[\"texture.max_size\"].params.max: 0 is less than the least allowed, 1",
-        "\"maximum\" isn't a parameter of this rule",
-        "unknown field \"colour\"",
-        "\"enabled\" isn't true or false",
-        "\"note\" isn't text",
-        "\"webp\" isn't one of",
-    ] {
-        assert_has(&found, expected);
-    }
-    // "PNG" and the alias "jfif" are accepted.
-    assert!(
-        !found
-            .iter()
-            .any(|p| p.contains("PNG") || p.contains("jfif")),
-        "{found:#?}"
-    );
-    assert_eq!(found.len(), 9, "{found:#?}");
+    assert_eq!(settings.note, None);
 }
 
 #[test]
@@ -416,9 +325,69 @@ fn every_kind_of_catalog_problem_is_reported() {
             "isn't lowercase words joined by",
         ),
         (
-            "category = \"size\"\nsince = \"0.7.0\"\ntitle = \"Too large\"",
-            "category = \"bulk\"\nsince = \"0.7.0\"\ntitle = \"Too large\"",
-            "category \"bulk\" isn't one of the categories",
+            "rule_set = \"size\"\nsince = \"0.7.0\"\ntitle = \"Too large\"",
+            "rule_set = \"bulk\"\nsince = \"0.7.0\"\ntitle = \"Too large\"",
+            "rule set \"bulk\" isn't one of the rule sets",
+        ),
+        (
+            "category = \"textures\"\nrule_set = \"size\"",
+            "category = \"sprites\"\nrule_set = \"size\"",
+            "category \"sprites\" isn't one of the categories",
+        ),
+        (
+            "description = \"Either side is larger than the largest side allowed.\"",
+            "description = \"\"",
+            "has no description",
+        ),
+        (
+            "description = \"Either side is larger than the largest side allowed.\"",
+            "description = \"Larger than {max}.\"",
+            "the description can't have placeholders",
+        ),
+        (
+            "[rules_format]\nversion = 3",
+            "[rules_format]\nversion = 2",
+            "isn't the rules format this crate reads, 3",
+        ),
+        (
+            "[rules_format]\nversion = 3\nsince = \"0.7.0\"",
+            "[rules_format]\nversion = 3\nsince = \"0.8.0\"",
+            "rules_format: since \"0.8.0\" is newer than the app's own version",
+        ),
+        (
+            "formats = [\"png\", \"jpg\"]",
+            "formats = [\"png\", \".jpg\", \"png\"]",
+            "format \".jpg\" isn't an extension",
+        ),
+        (
+            "formats = [\"png\", \"jpg\"]",
+            "formats = [\"png\", \"jpg\", \"png\"]",
+            "format \"png\" is listed more than once",
+        ),
+        (
+            "name = \"Textures\"",
+            "name = \"\"",
+            "category \"textures\": has no name",
+        ),
+        (
+            "kind = \"flag\"\nsource = \"asset\"",
+            "kind = \"choice\"\nsource = \"meta\"",
+            "a choice needs \"options\"",
+        ),
+        (
+            "id = \"texture.has_alpha\"",
+            "id = \"alpha\"",
+            "isn't lowercase words joined by",
+        ),
+        (
+            "[[rule_sets]]\nid = \"format\"\ntitle = \"Format\"",
+            "[[rule_sets]]\nid = \"format\"\ntitle = \"\"",
+            "rule set \"format\": has no title",
+        ),
+        (
+            "program = \"fire.exe\"",
+            "program = \"\"",
+            "viewer: has no program",
         ),
         (
             "title = \"Too large\"",
@@ -462,13 +431,13 @@ fn every_kind_of_catalog_problem_is_reported() {
             "\"PNG\" is listed more than once",
         ),
         (
-            "[rule.case.unity_cant_read]",
-            "[rule.base.unity]",
-            "the catalog has no \"bases\"",
+            "[rules.cases.unity_cant_read]",
+            "[rules.default_sets.unity]",
+            "category \"textures\" has no default sets",
         ),
         (
-            "[rule.default]\nenabled = false",
-            "[rule.default]\nenabled = false\ncolour = 1",
+            "[rules.default]\non = false",
+            "[rules.default]\non = false\ncolour = 1",
             "unknown field \"colour\"",
         ),
     ];
@@ -481,21 +450,24 @@ fn every_kind_of_catalog_problem_is_reported() {
 }
 
 #[test]
-fn bases_must_be_listed_and_give_every_parameter_a_value() {
+fn default_sets_must_be_the_categorys_and_give_every_parameter_a_value() {
     let catalog = Catalog::from_toml(
         &SMALL
-            .replace("tool = \"fire-cli\"", "tool = \"fire-cli\"\nbases = [\"unity\", \"unreal\"]")
+            .replace(
+                "formats = [\"png\", \"jpg\"]",
+                "formats = [\"png\", \"jpg\"]\ndefault_sets = [\"unity\", \"unreal\"]",
+            )
             .replace("default = 4096\n", "")
             .replace(
-                "[[rule.param]]\nkey = \"max\"",
-                "[rule.base.unity]\nparams = { max = 2048 }\n[rule.base.godot]\nseverity = \"info\"\n\n[[rule.param]]\nkey = \"max\"",
+                "[[rules.params]]\nkey = \"max\"",
+                "[rules.default_sets.unity]\nparams = { max = 2048 }\n[rules.default_sets.godot]\nseverity = \"info\"\n\n[[rules.params]]\nkey = \"max\"",
             ),
     )
     .expect("parse");
     let found = problems(&catalog, None);
     assert_has(
         &found,
-        "base \"godot\": \"godot\" isn't one of the bases (unity, unreal)",
+        "default set \"godot\": \"godot\" isn't one of its category's sets (unity, unreal)",
     );
     assert_has(
         &found,
@@ -525,49 +497,6 @@ fn code_names_come_from_the_id_unless_named() {
     );
 }
 
-#[test]
-fn rules_check_reads_a_checkers_own_rules_files_against_its_catalog() {
-    let dir = common::temp_dir();
-    let rules_json = common::write_rules(&dir, &common::sketch());
-    // The texture profile's file: a misspelt rule, and a value out of range.
-    dir.write(
-        "textures/normal.json",
-        r#"{"version": 1, "profile": {"name": "Normal map", "rules": {
-            "texture.max_sise": {}, "texture.max_size": {"params": {"max": 0}}}}}"#,
-    );
-    // A model rules file is review3d-cli's, so fire-cli's catalog doesn't read it.
-    dir.write(
-        "models/character.json",
-        r#"{"version": 1, "profile": {"rules": {"geometry.ngons": {}}}}"#,
-    );
-    let rules = Rules::load(&rules_json).expect("load");
-    let found = |catalog: &Catalog| -> Vec<String> {
-        rules
-            .check_rules_files(catalog)
-            .iter()
-            .map(ToString::to_string)
-            .collect()
-    };
-    assert_eq!(
-        found(&fire()),
-        [
-            r#"error: textures/normal.json rules["texture.max_sise"]: fire-cli has no rule "texture.max_sise""#,
-            r#"error: textures/normal.json rules["texture.max_size"].params.max: 0 is less than the least allowed, 1"#,
-        ]
-    );
-
-    // A file that isn't JSON says so; one that isn't there is left to `Rules::check`.
-    dir.write("textures/normal.json", "{");
-    let problems = found(&fire());
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(
-        problems[0].starts_with("error: textures/normal.json: isn't valid JSON"),
-        "{problems:?}"
-    );
-    fs::remove_file(dir.path().join("textures/normal.json")).expect("remove");
-    assert!(found(&fire()).is_empty());
-}
-
 /// JSON doesn't tell `6` from `6.0`, and some writers (3D Review's own) write the second.
 #[test]
 fn a_whole_number_written_with_a_point_is_a_count() {
@@ -576,7 +505,78 @@ fn a_whole_number_written_with_a_point_is_a_count() {
     let max = rule.param("max").unwrap();
     assert!(max.check_value(&json!(2048.0), true).is_ok());
     assert!(max.check_value(&json!(2048.5), false).is_err());
-    let settings = rule.settings(None, Some(&json!({ "params": { "max": 2048.0 } })));
+    let settings = rule.settings(Some(&effective(&[("max", json!(2048.0))])));
     assert_eq!(settings.params["max"], json!(2048));
     assert!(settings.params["max"].is_u64());
+}
+
+#[test]
+fn a_categorys_rules_come_rule_set_by_rule_set() {
+    // SMALL lists max_size (size) before format (format), and its sets are size then format.
+    let small = small();
+    let ids: Vec<&str> = small
+        .rules_of("textures")
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(ids, ["texture.max_size", "texture.format"]);
+    let swapped = Catalog::from_toml(&SMALL.replace(
+        "[[rule_sets]]\nid = \"size\"\ntitle = \"Size\"\n\n[[rule_sets]]\nid = \"format\"\ntitle = \"Format\"",
+        "[[rule_sets]]\nid = \"format\"\ntitle = \"Format\"\n\n[[rule_sets]]\nid = \"size\"\ntitle = \"Size\"",
+    ))
+    .expect("parse");
+    let ids: Vec<&str> = swapped
+        .rules_of("textures")
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(ids, ["texture.format", "texture.max_size"]);
+    assert!(small.rules_of("models").is_empty());
+}
+
+#[test]
+fn a_new_categorys_defaults_come_from_a_set() {
+    let small = small();
+    let defaults = small.starting_defaults("textures", None);
+    let ids: Vec<&str> = defaults.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["texture.max_size", "texture.format"]);
+    // Off when the catalog starts it off; every parameter given.
+    assert_eq!(defaults[0].1.severity, Some(SettingSeverity::Off));
+    assert_eq!(defaults[0].1.params, [("max".to_owned(), json!(4096))]);
+    assert_eq!(defaults[1].1.severity, Some(SettingSeverity::Error));
+
+    let review = review();
+    let unreal = review.starting_defaults("models", Some("unreal"));
+    let unit = unreal
+        .iter()
+        .find(|(id, _)| id == "scene.unit")
+        .map(|(_, s)| s)
+        .expect("scene.unit");
+    assert_eq!(unit.severity, Some(SettingSeverity::Warning));
+    assert_eq!(unit.param("target"), Some(&json!(0.01)));
+    assert_eq!(unreal.len(), review.rules.len());
+}
+
+#[test]
+fn the_catalog_names_its_categories_formats_and_viewer() {
+    let fire = fire();
+    assert_eq!(fire.rules_format.since, "0.10.0");
+    let textures = fire.category("textures").expect("textures");
+    assert_eq!(textures.name, "Textures");
+    assert!(textures.formats.iter().any(|f| f == "png"));
+    let viewer = fire.viewer.as_ref().expect("a viewer");
+    assert_eq!(
+        (viewer.name.as_str(), viewer.program.as_str()),
+        ("Fire", "fire.exe")
+    );
+    // The JSON has the shape CHECKERS.md shows.
+    let json: Value = serde_json::from_str(&fire.to_json("0.10.0")).expect("JSON");
+    assert_eq!(json["catalog"], json!(2));
+    assert_eq!(
+        json["rules_format"],
+        json!({"version": 3, "since": "0.10.0"})
+    );
+    assert_eq!(json["categories"][0]["default_sets"], json!([]));
+    assert_eq!(json["rules"][0]["default"]["on"], json!(true));
+    assert!(json["rules"][0]["description"].is_string());
 }

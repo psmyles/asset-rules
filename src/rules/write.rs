@@ -5,7 +5,7 @@
 //! - The lists of skip entries, types and conditions, and the objects of defaults, changes, each
 //!   skip entry and each type, always put one item on a line. Anything else stays on one line
 //!   when it fits in 100 columns, and breaks the same fixed way when it doesn't ([`Node`]).
-//! - Rule settings in catalog order, each setting's parameters too; rules and parameters the
+//! - Rule settings in catalog order, rule set by rule set, and each setting's parameters too; rules and parameters the
 //!   catalog doesn't have follow, in the order they were.
 //! - Unknown keys are written back after the key they followed.
 //! - A type's changes equal to the defaults are dropped.
@@ -55,7 +55,7 @@ impl CategoryRules {
     /// The category file's text. With its checker's `catalog`, rule settings and their
     /// parameters are put in catalog order.
     pub fn to_json(&self, catalog: Option<&Catalog>) -> String {
-        let order = RuleOrder::new(catalog);
+        let order = RuleOrder::new(catalog, &self.category);
         let types = self
             .types
             .iter()
@@ -115,19 +115,27 @@ impl RulesRepo {
     }
 }
 
-/// The order a catalog gives rules and their parameters.
+/// The order a catalog gives a category's rules (rule set by rule set) and their parameters.
 struct RuleOrder<'a> {
     catalog: Option<&'a Catalog>,
+    rules: Vec<&'a str>,
 }
 
 impl<'a> RuleOrder<'a> {
-    fn new(catalog: Option<&'a Catalog>) -> RuleOrder<'a> {
-        RuleOrder { catalog }
+    fn new(catalog: Option<&'a Catalog>, category: &str) -> RuleOrder<'a> {
+        let rules = catalog.map_or_else(Vec::new, |catalog| {
+            catalog
+                .rules_of(category)
+                .into_iter()
+                .map(|rule| rule.id.as_str())
+                .collect()
+        });
+        RuleOrder { catalog, rules }
     }
 
     /// Where rule `id` comes; `None` for a rule the catalog doesn't have, or with no catalog.
     fn rule(&self, id: &str) -> Option<usize> {
-        self.catalog?.rules.iter().position(|rule| rule.id == id)
+        self.rules.iter().position(|rule| *rule == id)
     }
 
     /// Where parameter `key` of rule `id` comes.

@@ -415,19 +415,19 @@ pub fn rust(catalog: &Catalog, path: &str) -> String {
     line(
         o,
         1,
-        "/// The finding's texts: the rule's, `base`'s and the case's, with the parameters in",
+        "/// The finding's texts: the rule's, `set`'s and the case's, with the parameters in",
     );
     line(o, 1, "/// `settings` and the measures filled in.");
     line(o, 1, "pub fn texts(");
     line(o, 2, "&self,");
-    line(o, 2, "base: Option<&str>,");
+    line(o, 2, "set: Option<&str>,");
     line(o, 2, "settings: &::asset_rules::catalog::RuleSettings,");
     line(o, 1, ") -> ::asset_rules::catalog::FindingTexts {");
     line(o, 2, "let rule = self.rule().rule();");
     line(
         o,
         2,
-        "rule.fill_texts(&rule.texts(base, self.case()), settings, &self.measures())",
+        "rule.fill_texts(&rule.texts(set, self.case()), settings, &self.measures())",
     );
     line(o, 1, "}");
     line(o, 0, "}");

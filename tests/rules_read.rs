@@ -59,7 +59,7 @@ fn problems_with(change: impl FnOnce(&mut serde_json::Value)) -> Vec<Problem> {
     let mut file = textures();
     change(&mut file);
     let (_dir, repo) = repo(&project(), &[("textures", file)]);
-    repo.problems()
+    repo.problems(&[])
 }
 
 fn kinds(problems: &[Problem]) -> Vec<ProblemKind> {
@@ -69,7 +69,7 @@ fn kinds(problems: &[Problem]) -> Vec<ProblemKind> {
 #[test]
 fn the_format_examples_load_without_problems() {
     let repo = RulesRepo::load(&fixtures().join("rules.json")).expect("loads");
-    assert_eq!(repo.problems(), Vec::<Problem>::new());
+    assert_eq!(repo.problems(&[]), Vec::<Problem>::new());
     assert_eq!(repo.project.mode, Mode::Advise);
     assert_eq!(repo.project.check, ["Assets/**"]);
     assert_eq!(repo.project.skip.len(), 3);
@@ -221,7 +221,7 @@ fn category_files_missing_unreadable_misnamed_or_unlisted() {
     dir.write("categories/prefabs.json", &textures().to_string());
     let path = dir.write("rules.json", &rules.to_string());
     let repo = RulesRepo::load(&path).expect("rules.json loads");
-    let problems = repo.problems();
+    let problems = repo.problems(&[]);
     let found: Vec<(ProblemKind, &str)> =
         problems.iter().map(|p| (p.kind, p.file.as_str())).collect();
     assert_eq!(
@@ -249,7 +249,7 @@ fn the_category_list_needs_ids_that_name_files_once() {
                        "categories": ["textures", "../secrets", "textures"]});
     let (_dir, repo) = repo(&rules, &[("textures", textures())]);
     assert_eq!(
-        kinds(&repo.problems()),
+        kinds(&repo.problems(&[])),
         [ProblemKind::BadCategoryList, ProblemKind::BadCategoryList]
     );
     assert_eq!(repo.categories.len(), 1);
@@ -260,10 +260,10 @@ fn check_needs_a_path_and_readable_patterns() {
     let mut rules = project();
     rules["check"] = json!([]);
     let (_dir, empty) = repo(&rules, &[("textures", textures())]);
-    assert_eq!(kinds(&empty.problems()), [ProblemKind::BadCheck]);
+    assert_eq!(kinds(&empty.problems(&[])), [ProblemKind::BadCheck]);
     rules["check"] = json!(["Assets\\Art/**", "/Assets/**", "Assets/", "Assets/[*"]);
     let (_dir, bad) = repo(&rules, &[("textures", textures())]);
-    let problems = bad.problems();
+    let problems = bad.problems(&[]);
     assert_eq!(kinds(&problems), [ProblemKind::BadCheck; 4]);
     assert_eq!(problems[0].at, "check[0]");
 }
@@ -278,7 +278,7 @@ fn skip_entries_need_a_label_and_path_conditions() {
         {"label": "Bad", "conditions": [{"attribute": "folder", "operator": "starts_with", "values": ["Assets"]}]}
     ]);
     let (_dir, repo) = repo(&rules, &[("textures", textures())]);
-    let problems = repo.problems();
+    let problems = repo.problems(&[]);
     assert_eq!(
         kinds(&problems),
         [
@@ -296,7 +296,7 @@ fn requires_holds_versions() {
     let mut rules = project();
     rules["requires"] = json!({"fire-cli": "0.10.0", "review3d-cli": "latest"});
     let (_dir, repo) = repo(&rules, &[("textures", textures())]);
-    let problems = repo.problems();
+    let problems = repo.problems(&[]);
     assert_eq!(kinds(&problems), [ProblemKind::BadRequires]);
     assert_eq!(problems[0].at, "requires.review3d-cli");
 }
@@ -320,7 +320,7 @@ fn error_3_a_format_belongs_to_one_category() {
     sprites["category"] = json!("sprites");
     sprites["formats"] = json!(["psd", "png"]);
     let (_dir, repo) = repo(&rules, &[("textures", textures()), ("sprites", sprites)]);
-    let problems = repo.problems();
+    let problems = repo.problems(&[]);
     assert_eq!(kinds(&problems), [ProblemKind::FormatInTwoCategories]);
     assert_eq!(problems[0].file, "categories/sprites.json");
     assert_eq!(problems[0].at, "formats[1]");

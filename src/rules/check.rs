@@ -1,14 +1,16 @@
 //! What makes format 3 files invalid (FORMAT.md, "What makes the files invalid").
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::Value;
 
 use super::{
     Attribute, CATEGORIES_DIR, CategoryRules, Condition, Operator, Project, RULES_FILE, RulesRepo,
-    Settings, is_category_id,
+    Setting, SettingSeverity, Settings, is_category_id,
 };
 use crate::Pattern;
+use crate::catalog::{self, Catalog, PropertyKind, PropertySource};
 use crate::version::Version;
 
 /// How serious a [`Problem`] is.
@@ -138,24 +140,89 @@ impl fmt::Display for Problem {
 
 impl RulesRepo {
     /// Every problem in the rules: `rules.json`'s, what loading found, then each category's, in
-    /// file order.
-    pub fn problems(&self) -> Vec<Problem> {
+    /// file order. A category whose checker's catalog is among `catalogs` is also read against
+    /// it: its rules, parameters and properties, and what `requires` must ask for.
+    pub fn problems(&self, catalogs: &[&Catalog]) -> Vec<Problem> {
         let mut out = Out {
             file: RULES_FILE.to_owned(),
             list: Vec::new(),
         };
         project(&self.project, &mut out);
+        requires(&self.project, &self.required_versions(catalogs), &mut out);
         out.list.extend(self.load_problems.iter().cloned());
         for (i, category) in self.categories.iter().enumerate() {
             out.file = format!("{CATEGORIES_DIR}/{}.json", category.category);
             category_file(category, &mut out);
             formats_taken(category, &self.categories[..i], &mut out);
+            if let Some(catalog) = catalog_for(catalogs, &category.checker) {
+                against_catalog(category, catalog, &mut out);
+            }
         }
         out.list
     }
+
+    /// For each checker of a category whose catalog is among `catalogs`, the oldest version that
+    /// reads these rules: the first that read the rules format, or that has a rule switched on
+    /// or a property a condition uses, whichever is newest. What `requires` should ask for.
+    pub fn required_versions(&self, catalogs: &[&Catalog]) -> BTreeMap<String, String> {
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
+        for category in &self.categories {
+            let Some(catalog) = catalog_for(catalogs, &category.checker) else {
+                continue;
+            };
+            let mut versions = vec![catalog.rules_format.since.as_str()];
+            let on = |setting: &Setting| {
+                setting
+                    .severity
+                    .is_some_and(|severity| severity != SettingSeverity::Off)
+            };
+            let changes = category.types.iter().flat_map(|kind| &kind.changes);
+            for (id, setting) in category.defaults.iter().chain(changes) {
+                if on(setting)
+                    && let Some(rule) = catalog.rule(id)
+                {
+                    versions.push(&rule.since);
+                }
+            }
+            let provided = catalog.category(&category.category);
+            let conditions = category.types.iter().flat_map(|kind| &kind.conditions);
+            for condition in conditions {
+                let property = condition.property.as_deref().and_then(|id| {
+                    provided?
+                        .properties
+                        .iter()
+                        .find(|property| property.id == id)
+                });
+                if let Some(since) = property.and_then(|property| property.since.as_deref()) {
+                    versions.push(since);
+                }
+            }
+            let mut newest = out.get(&catalog.tool).cloned();
+            for version in versions {
+                let newer = match (&newest, Version::parse(version)) {
+                    (_, None) => false,
+                    (None, Some(_)) => true,
+                    (Some(old), Some(new)) => Version::parse(old).is_none_or(|old| new > old),
+                };
+                if newer {
+                    newest = Some(version.to_owned());
+                }
+            }
+            if let Some(newest) = newest {
+                out.insert(catalog.tool.clone(), newest);
+            }
+        }
+        out
+    }
 }
 
-#[derive(Default)]
+fn catalog_for<'a>(catalogs: &[&'a Catalog], checker: &str) -> Option<&'a Catalog> {
+    catalogs
+        .iter()
+        .copied()
+        .find(|catalog| catalog.tool == checker)
+}
+
 struct Out {
     file: String,
     list: Vec<Problem>,
@@ -427,6 +494,197 @@ fn property_values(condition: &Condition, out: &mut Out, at: &str) {
     if let Some(message) = message {
         out.push(ProblemKind::BadCondition, at, message);
     }
+}
+
+/// Warning 3: `requires` asks for less than `needed`, or nothing, for a checker.
+fn requires(project: &Project, needed: &BTreeMap<String, String>, out: &mut Out) {
+    for (checker, version) in needed {
+        match project.requires.get(checker) {
+            None => out.push(
+                ProblemKind::RequiresTooLow,
+                "requires",
+                format!("doesn't name {checker}; these rules need {version} or later"),
+            ),
+            Some(asked) => {
+                let lower = match (Version::parse(asked), Version::parse(version)) {
+                    (Some(asked), Some(needed)) => asked < needed,
+                    _ => false,
+                };
+                if lower {
+                    out.push(
+                        ProblemKind::RequiresTooLow,
+                        format!("requires.{checker}"),
+                        format!("is {asked}, but these rules need {version} or later"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What can only be told with the category's checker's catalog.
+fn against_catalog(category: &CategoryRules, catalog: &Catalog, out: &mut Out) {
+    let Some(provided) = catalog.category(&category.category) else {
+        let known: Vec<&str> = catalog.categories.iter().map(|c| c.id.as_str()).collect();
+        out.push(
+            ProblemKind::CategoryNotProvided,
+            "category",
+            format!(
+                "{} doesn't provide \"{}\"; it provides {}",
+                catalog.tool,
+                category.category,
+                known.join(", ")
+            ),
+        );
+        return;
+    };
+    for (i, format) in category.formats.iter().enumerate() {
+        if !provided.formats.contains(format) {
+            out.push(
+                ProblemKind::BadCategoryFile,
+                format!("formats[{i}]"),
+                format!("{} can't read \"{format}\" files", catalog.tool),
+            );
+        }
+    }
+    for (id, setting) in &category.defaults {
+        setting_against(
+            id,
+            setting,
+            &format!("defaults.{id}"),
+            provided,
+            catalog,
+            out,
+        );
+    }
+    for rule in catalog.rules_of(&provided.id) {
+        if super::setting(&category.defaults, &rule.id).is_none() {
+            out.push(
+                ProblemKind::RuleNotInDefaults,
+                "defaults",
+                format!(
+                    "\"{}\" ({}, new in {} {}) isn't in the defaults, so it's off",
+                    rule.id, rule.title, catalog.tool, rule.since
+                ),
+            );
+        }
+    }
+    for (i, kind) in category.types.iter().enumerate() {
+        let at = format!("types[{i}]");
+        let mut sources = Vec::new();
+        for (j, condition) in kind.conditions.iter().enumerate() {
+            let source =
+                property_against(condition, &format!("{at}.conditions[{j}]"), provided, out);
+            sources.push(source);
+        }
+        if !sources.is_empty() && sources.iter().all(|s| *s == Some(PropertySource::Meta)) {
+            out.push(
+                ProblemKind::NoConditions,
+                &at,
+                "has only .meta conditions; it needs one that holds without a .meta file",
+            );
+        }
+        for (id, setting) in &kind.changes {
+            setting_against(
+                id,
+                setting,
+                &format!("{at}.changes.{id}"),
+                provided,
+                catalog,
+                out,
+            );
+        }
+    }
+}
+
+/// Error 7: a setting's rule and parameters, against the catalog.
+fn setting_against(
+    id: &str,
+    setting: &Setting,
+    at: &str,
+    category: &catalog::Category,
+    catalog: &Catalog,
+    out: &mut Out,
+) {
+    let Some(rule) = catalog.rule(id).filter(|rule| rule.category == category.id) else {
+        out.push(
+            ProblemKind::BadSetting,
+            at,
+            format!(
+                "{} has no rule \"{id}\" for {}",
+                catalog.tool, category.name
+            ),
+        );
+        return;
+    };
+    for (key, value) in &setting.params {
+        match rule.param(key) {
+            None => out.push(
+                ProblemKind::BadSetting,
+                at,
+                format!("\"{key}\" isn't a parameter of {id}"),
+            ),
+            Some(param) => {
+                if let Err(why) = param.check_value(value, false) {
+                    out.push(ProblemKind::BadSetting, format!("{at}.params.{key}"), why);
+                }
+            }
+        }
+    }
+}
+
+/// Error 6, for a property condition: the property, its operator and values, against the
+/// catalog. The property's source, if it's known.
+fn property_against(
+    condition: &Condition,
+    at: &str,
+    category: &catalog::Category,
+    out: &mut Out,
+) -> Option<PropertySource> {
+    if condition.attribute != Attribute::Property {
+        return None;
+    }
+    let id = condition.property.as_deref()?;
+    let Some(property) = category.properties.iter().find(|p| p.id == id) else {
+        out.push(
+            ProblemKind::BadCondition,
+            at,
+            format!("\"{id}\" isn't a property of {}", category.name),
+        );
+        return None;
+    };
+    use Operator::*;
+    let (allowed, names): (&[Operator], &str) = match property.kind {
+        PropertyKind::Flag => (&[Is], "is"),
+        PropertyKind::Number => (&[Eq, Ne, Lt, Le, Gt, Ge], "eq, ne, lt, le, gt or ge"),
+        PropertyKind::Choice => (&[In, NotIn], "in or not_in"),
+    };
+    if !allowed.contains(&condition.operator) {
+        out.push(
+            ProblemKind::BadCondition,
+            at,
+            format!(
+                "\"{}\" isn't an operator for {id}; it takes {names}",
+                condition.operator.as_str()
+            ),
+        );
+    } else if property.kind == PropertyKind::Choice {
+        for (i, value) in condition.values.iter().enumerate() {
+            if !property.options.iter().any(|option| option.value == *value) {
+                let values: Vec<String> = property
+                    .options
+                    .iter()
+                    .map(|o| o.value.to_string())
+                    .collect();
+                out.push(
+                    ProblemKind::BadCondition,
+                    at,
+                    format!("values[{i}] {value} isn't one of {}", values.join(", ")),
+                );
+            }
+        }
+    }
+    Some(property.source)
 }
 
 /// Why `text` can't be a pattern, if it can't.

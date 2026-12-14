@@ -197,7 +197,7 @@ fn save_writes_every_file_and_loads_back_the_same() {
     let again = RulesRepo::load(saved.path()).expect("loads again");
     assert_eq!(again.project, repo.project);
     assert_eq!(again.categories, repo.categories);
-    assert_eq!(again.problems(), repo.problems());
+    assert_eq!(again.problems(&[]), repo.problems(&[]));
     for file in [
         "rules.json",
         "categories/textures.json",

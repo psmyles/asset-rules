@@ -1,16 +1,18 @@
-//! Rule catalogs: each checker's description of every rule it knows (format 1).
+//! Rule catalogs: each checker's description of the categories it provides and every rule it
+//! knows (format 2, Lookout's `docs/CHECKERS.md`).
 //!
 //! A checker keeps its catalog in `rules-catalog.toml` at its repository root. The catalog is the
-//! only description of a rule outside its check: its id, category, the release it came in, the
-//! texts the artist reads, its parameters and its defaults. The format is specified in the rules
-//! repo, `docs/rule-editor-plan.md`, "The catalog file (format 1)".
+//! only description of a rule outside its check: its ID, its category and rule set, the release
+//! it came in, the texts the artist reads, its parameters and its defaults. It also names the
+//! categories the checker provides, with the formats each reads, and the app that opens their
+//! files.
 //!
 //! - [`Catalog::from_toml`] reads the file; [`Catalog::check`] lists its problems (an app's
 //!   `build.rs` fails on any).
-//! - [`Catalog::to_json`] is what `<cli> rules catalog` prints; [`Catalog::from_json`] reads it
-//!   back, for Rule Editor.
-//! - [`Rule::settings`] works out a rule's settings for a rules file, leniently, as the checkers
-//!   load rules files; [`Catalog::check_rules_file`] lists everything wrong in one, strictly.
+//! - [`Catalog::to_json`] is what `<checker> rules catalog` prints; [`Catalog::from_json`] reads
+//!   it back, for Lookout.
+//! - [`Catalog::starting_defaults`] gives a new category's defaults from one of its sets;
+//!   [`Rule::settings`] works out a rule's settings for a file from its effective setting.
 //! - [`Rule::texts`] and [`fill`] give the texts a finding shows.
 
 use std::collections::BTreeMap;
@@ -22,42 +24,118 @@ use serde_json::{Map, Value};
 
 use crate::Pattern;
 use crate::results::Severity;
+use crate::rules::{EffectiveSetting, RULES_VERSION, Setting, SettingSeverity, Settings};
 use crate::version::Version;
 
 /// The catalog format this crate reads and writes.
-pub const CATALOG_VERSION: u64 = 1;
-
-/// The rules-file format the checkers read (`"version"` in a rules file).
-pub const RULES_FILE_VERSION: u64 = 1;
+pub const CATALOG_VERSION: u64 = 2;
 
 /// A checker's rule catalog.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     /// The format version: [`CATALOG_VERSION`].
     pub catalog: u64,
-    /// The checker, as `rules.json`'s types name it (`fire-cli`).
+    /// The checker, as category files name it (`fire-cli`).
     pub tool: String,
     /// The checker's own version. Only in what `rules catalog` prints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The default sets, e.g. one per engine. Empty: one unnamed set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bases: Vec<String>,
-    /// In display order.
-    #[serde(rename = "category")]
+    /// The rules format the checker reads, and its first version that read it.
+    pub rules_format: RulesFormat,
+    /// The asset categories the checker provides.
     pub categories: Vec<Category>,
-    /// In display order.
-    #[serde(rename = "rule")]
+    /// The groups rules are shown in, in display order.
+    pub rule_sets: Vec<RuleSet>,
+    /// In display order within each rule set.
     pub rules: Vec<Rule>,
+    /// The app that opens the checker's files, for "Open in…".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<Viewer>,
     /// Fields this crate doesn't know, found on load: (where, key).
     #[serde(skip)]
     unknown: Vec<(String, String)>,
 }
 
+/// The rules format a checker reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesFormat {
+    /// [`RULES_VERSION`].
+    pub version: u64,
+    /// The checker's first version that read it: the least any `requires` can ask for.
+    pub since: String,
+}
+
+/// An asset category a checker provides, such as Textures.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Category {
+    /// Category files are named by it: `textures`.
+    pub id: String,
+    /// What everyone sees: "Textures". It can't be renamed per project.
+    pub name: String,
+    /// The extensions the checker reads, lower case, without the dot.
+    pub formats: Vec<String>,
+    /// The sets a new category's defaults can start from, such as one per engine. Empty: one
+    /// unnamed set.
+    #[serde(default)]
+    pub default_sets: Vec<String>,
+    /// Facts conditions can test, read from the file or its Unity `.meta` file.
+    #[serde(default)]
+    pub properties: Vec<Property>,
+}
+
+/// A fact about a file a condition can test.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Property {
+    /// Lowercase words joined by dots: `texture.has_alpha`, `meta.texture_type`.
     pub id: String,
     pub title: String,
+    pub kind: PropertyKind,
+    pub source: PropertySource,
+    /// The checker's first version that read it; for a `.meta` property, asset-rules reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// For a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// For a choice: the values it can have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ParamOption>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PropertyKind {
+    /// Yes or no: `is` with `true` or `false`.
+    Flag,
+    /// Compared with `eq`, `ne`, `lt`, `le`, `gt` and `ge`.
+    Number,
+    /// One of `options`: `in` and `not_in`.
+    Choice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PropertySource {
+    /// Read by the checker from the file itself.
+    Asset,
+    /// Read from Unity's `.meta` file. A file without one leaves conditions on it out.
+    Meta,
+}
+
+/// A group of rules, such as "Size and shape".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSet {
+    pub id: String,
+    pub title: String,
+}
+
+/// The app that opens a checker's files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// "Fire".
+    pub name: String,
+    /// "fire.exe", found in the checker's own folder.
+    pub program: String,
 }
 
 /// One rule.
@@ -68,10 +146,15 @@ pub struct Rule {
     /// The identifier code uses; see [`Rule::code_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The asset category it belongs to.
     pub category: String,
+    /// The rule set it's shown in.
+    pub rule_set: String,
     /// The first release of the checker with this rule.
     pub since: String,
     pub title: String,
+    /// One line for the editor: what the rule checks. (`what` is the artist's message.)
+    pub description: String,
     pub what: String,
     pub why: String,
     pub how: String,
@@ -79,14 +162,14 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<String>,
     pub default: RuleDefault,
-    /// What differs per default set, by base name.
-    #[serde(default, rename = "base", skip_serializing_if = "BTreeMap::is_empty")]
-    pub bases: BTreeMap<String, BaseOverride>,
+    /// What differs per default set, by set name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_sets: BTreeMap<String, SetOverride>,
     /// In display order.
-    #[serde(default, rename = "param", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<Param>,
     /// Named variants of the texts, which the check picks.
-    #[serde(default, rename = "case", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cases: BTreeMap<String, Texts>,
     /// Anything only the app reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,15 +179,17 @@ pub struct Rule {
 /// A rule's default in every set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleDefault {
-    pub enabled: bool,
+    /// Whether a new category's defaults have it on.
+    pub on: bool,
+    /// Its severity when on: when it starts off, what it gets when turned on.
     pub severity: Severity,
 }
 
 /// What differs for a rule in one default set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BaseOverride {
+pub struct SetOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
+    pub on: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
     /// Parameter values by key.
@@ -154,10 +239,10 @@ pub struct FindingTexts {
     pub how: String,
 }
 
-/// One of a rule's settings.
+/// One of a rule's parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Param {
-    /// Unique within the rule; rules files use it under `params`.
+    /// Unique within the rule; settings use it under `params`.
     pub key: String,
     pub kind: ParamKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,26 +308,22 @@ pub struct ParamOption {
     pub aliases: Vec<Value>,
 }
 
-/// A rule's entry in a rules file, as [`Rule::settings`] reads it: every field may be left out,
-/// and fields it doesn't know are passed over.
-#[derive(Deserialize)]
-struct EntryIn {
-    enabled: Option<bool>,
-    severity: Option<Severity>,
-    #[serde(default)]
-    params: Map<String, Value>,
-    note: Option<String>,
-}
-
-/// A rule's settings for one rules file: its defaults, with what the file sets over them.
+/// A rule's settings for one file, as its check uses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuleSettings {
-    pub enabled: bool,
-    pub severity: Severity,
-    /// Every parameter, by key.
+    /// Off: the rule isn't checked.
+    pub severity: SettingSeverity,
+    /// Every parameter with a value, by key.
     pub params: BTreeMap<String, Value>,
     /// The technical artist's note, shown beside the rule's findings.
     pub note: Option<String>,
+}
+
+impl RuleSettings {
+    /// Whether the rule is checked.
+    pub fn is_on(&self) -> bool {
+        self.severity != SettingSeverity::Off
+    }
 }
 
 /// Why a catalog couldn't be read.
@@ -280,10 +361,10 @@ impl fmt::Display for CatalogError {
 
 impl Error for CatalogError {}
 
-/// One problem in a catalog or in a rules file read against one. Always an error.
+/// One problem in a catalog. Always an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogProblem {
-    /// Where: `rule "texture.max_size" param "max"`, `rules["texture.max_size"].params.max`.
+    /// Where: `rule "texture.max_size" param "max"`, `category "textures"`.
     pub at: String,
     pub message: String,
 }
@@ -334,6 +415,54 @@ impl Catalog {
         self.categories.iter().find(|category| category.id == id)
     }
 
+    pub fn rule_set(&self, id: &str) -> Option<&RuleSet> {
+        self.rule_sets.iter().find(|set| set.id == id)
+    }
+
+    /// The rules of category `id`, rule set by rule set, each set's in catalog order: the order
+    /// the editor shows them and the files list them in.
+    pub fn rules_of(&self, category: &str) -> Vec<&Rule> {
+        let mut rules: Vec<&Rule> = self
+            .rules
+            .iter()
+            .filter(|rule| rule.category == category)
+            .collect();
+        rules.sort_by_key(|rule| {
+            self.rule_sets
+                .iter()
+                .position(|set| set.id == rule.rule_set)
+                .unwrap_or(usize::MAX)
+        });
+        rules
+    }
+
+    /// A new category's defaults: every rule of category `id`, rule set by rule set, with its
+    /// severity and every parameter from `set` (`None`: the unnamed set, or a set the category
+    /// doesn't offer).
+    pub fn starting_defaults(&self, category: &str, set: Option<&str>) -> Settings {
+        self.rules_of(category)
+            .into_iter()
+            .map(|rule| {
+                let defaults = rule.defaults(set);
+                let params = rule
+                    .params
+                    .iter()
+                    .filter_map(|param| {
+                        let value = defaults.params.get(&param.key)?;
+                        Some((param.key.clone(), value.clone()))
+                    })
+                    .collect();
+                let setting = Setting {
+                    severity: Some(defaults.severity),
+                    params,
+                    note: None,
+                    extra: Default::default(),
+                };
+                (rule.id.clone(), setting)
+            })
+            .collect()
+    }
+
     /// Every problem in the catalog. `app_version`, if given, is the newest `since` allowed: the
     /// app's own version.
     pub fn check(&self, app_version: Option<&str>) -> Vec<CatalogProblem> {
@@ -351,27 +480,26 @@ impl Catalog {
             }
             parsed
         });
-        for (i, base) in self.bases.iter().enumerate() {
-            if !is_word(base) {
-                out.push("bases", format!("\"{base}\" isn't a lowercase word"));
-            }
-            if self.bases[..i].contains(base) {
-                out.push("bases", format!("\"{base}\" is listed more than once"));
-            }
-        }
-        if self.categories.is_empty() {
-            out.push("category", "there are no categories".to_owned());
-        }
-        for (i, category) in self.categories.iter().enumerate() {
-            let at = format!("category \"{}\"", category.id);
-            if !is_word(&category.id) {
+        self.check_rules_format(app_version.as_ref(), &mut out);
+        self.check_categories(app_version.as_ref(), &mut out);
+        for (i, set) in self.rule_sets.iter().enumerate() {
+            let at = format!("rule set \"{}\"", set.id);
+            if !is_word(&set.id) {
                 out.push(&at, "the id isn't a lowercase word".to_owned());
             }
-            if self.categories[..i].iter().any(|c| c.id == category.id) {
+            if self.rule_sets[..i].iter().any(|s| s.id == set.id) {
                 out.push(&at, "the id is used more than once".to_owned());
             }
-            if category.title.trim().is_empty() {
+            if set.title.trim().is_empty() {
                 out.push(&at, "has no title".to_owned());
+            }
+        }
+        if let Some(viewer) = &self.viewer {
+            if viewer.name.trim().is_empty() {
+                out.push("viewer", "has no name".to_owned());
+            }
+            if viewer.program.trim().is_empty() {
+                out.push("viewer", "has no program".to_owned());
             }
         }
         let mut names: BTreeMap<String, &str> = BTreeMap::new();
@@ -399,6 +527,107 @@ impl Catalog {
         out.0
     }
 
+    fn check_rules_format(&self, app_version: Option<&Version>, out: &mut Problems) {
+        if self.rules_format.version != RULES_VERSION {
+            out.push(
+                "rules_format",
+                format!(
+                    "version {} isn't the rules format this crate reads, {RULES_VERSION}",
+                    self.rules_format.version
+                ),
+            );
+        }
+        check_since(&self.rules_format.since, "rules_format", app_version, out);
+    }
+
+    fn check_categories(&self, app_version: Option<&Version>, out: &mut Problems) {
+        if self.categories.is_empty() {
+            out.push("categories", "there are none".to_owned());
+        }
+        for (i, category) in self.categories.iter().enumerate() {
+            let at = format!("category \"{}\"", category.id);
+            if !is_word(&category.id) {
+                out.push(&at, "the id isn't a lowercase word".to_owned());
+            }
+            if self.categories[..i].iter().any(|c| c.id == category.id) {
+                out.push(&at, "the id is used more than once".to_owned());
+            }
+            if category.name.trim().is_empty() {
+                out.push(&at, "has no name".to_owned());
+            }
+            if category.formats.is_empty() {
+                out.push(&at, "has no formats".to_owned());
+            }
+            for (j, format) in category.formats.iter().enumerate() {
+                let plain = !format.is_empty()
+                    && format
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+                if !plain {
+                    out.push(
+                        &at,
+                        format!(
+                            "format \"{format}\" isn't an extension in lower case, without the dot"
+                        ),
+                    );
+                }
+                let elsewhere = category.formats[..j].contains(format)
+                    || self.categories[..i]
+                        .iter()
+                        .any(|c| c.formats.contains(format));
+                if elsewhere {
+                    out.push(&at, format!("format \"{format}\" is listed more than once"));
+                }
+            }
+            for (j, set) in category.default_sets.iter().enumerate() {
+                if !is_word(set) {
+                    out.push(&at, format!("default set \"{set}\" isn't a lowercase word"));
+                }
+                if category.default_sets[..j].contains(set) {
+                    out.push(
+                        &at,
+                        format!("default set \"{set}\" is listed more than once"),
+                    );
+                }
+            }
+            for (j, property) in category.properties.iter().enumerate() {
+                let at = format!("{at} property \"{}\"", property.id);
+                if !is_rule_id(&property.id) {
+                    out.push(
+                        &at,
+                        "the id isn't lowercase words joined by \".\", like texture.has_alpha"
+                            .to_owned(),
+                    );
+                }
+                let seen = category.properties[..j].iter().any(|p| p.id == property.id)
+                    || self.categories[..i]
+                        .iter()
+                        .any(|c| c.properties.iter().any(|p| p.id == property.id));
+                if seen {
+                    out.push(&at, "the id is used more than once".to_owned());
+                }
+                if property.title.trim().is_empty() {
+                    out.push(&at, "has no title".to_owned());
+                }
+                match property.kind {
+                    PropertyKind::Choice if property.options.is_empty() => {
+                        out.push(&at, "a choice needs \"options\"".to_owned());
+                    }
+                    PropertyKind::Flag | PropertyKind::Number if !property.options.is_empty() => {
+                        out.push(&at, "\"options\" are only for a choice".to_owned());
+                    }
+                    _ => {}
+                }
+                if property.unit.is_some() && property.kind != PropertyKind::Number {
+                    out.push(&at, "\"unit\" is only for a number".to_owned());
+                }
+                if let Some(since) = &property.since {
+                    check_since(since, &at, app_version, out);
+                }
+            }
+        }
+    }
+
     fn check_rule(&self, rule: &Rule, app_version: Option<&Version>, out: &mut Problems) {
         let at = format!("rule \"{}\"", rule.id);
         if !is_rule_id(&rule.id) {
@@ -415,7 +644,8 @@ impl Catalog {
                 format!("\"name\" \"{name}\" isn't a CamelCase identifier"),
             );
         }
-        if self.category(&rule.category).is_none() {
+        let category = self.category(&rule.category);
+        if category.is_none() {
             let known: Vec<&str> = self.categories.iter().map(|c| c.id.as_str()).collect();
             out.push(
                 &at,
@@ -426,24 +656,26 @@ impl Catalog {
                 ),
             );
         }
-        match Version::parse(&rule.since) {
-            None => out.push(
+        if self.rule_set(&rule.rule_set).is_none() {
+            let known: Vec<&str> = self.rule_sets.iter().map(|s| s.id.as_str()).collect();
+            out.push(
                 &at,
-                format!("since \"{}\" isn't a version like 0.9.0", rule.since),
-            ),
-            Some(since) => {
-                if let Some(app) = app_version
-                    && since > *app
-                {
-                    out.push(
-                        &at,
-                        format!(
-                            "since \"{}\" is newer than the app's own version",
-                            rule.since
-                        ),
-                    );
-                }
-            }
+                format!(
+                    "rule set \"{}\" isn't one of the rule sets ({})",
+                    rule.rule_set,
+                    known.join(", ")
+                ),
+            );
+        }
+        check_since(&rule.since, &at, app_version, out);
+        if rule.description.trim().is_empty() {
+            out.push(&at, "has no description".to_owned());
+        } else if rule.description.contains(['{', '}']) {
+            out.push(
+                &at,
+                "the description can't have placeholders: it describes the rule, not a finding"
+                    .to_owned(),
+            );
         }
 
         // Measures: identifiers, once each, and never a parameter's key.
@@ -485,6 +717,7 @@ impl Catalog {
         }
 
         // Parameters.
+        let sets: &[String] = category.map_or(&[], |c| c.default_sets.as_slice());
         for (i, param) in rule.params.iter().enumerate() {
             let at = format!("{at} param \"{}\"", param.key);
             if !is_word(&param.key) {
@@ -500,24 +733,19 @@ impl Catalog {
                         out.push(&at, format!("default: {why}"));
                     }
                 }
+                None if sets.is_empty() => out.push(&at, "has no default".to_owned()),
                 None => {
-                    let missing: Vec<&str> = if self.bases.is_empty() {
-                        vec![""]
-                    } else {
-                        self.bases
-                            .iter()
-                            .filter(|base| {
-                                !rule
-                                    .bases
-                                    .get(*base)
-                                    .is_some_and(|o| o.params.contains_key(&param.key))
-                            })
-                            .map(String::as_str)
-                            .collect()
-                    };
-                    if missing == [""] {
-                        out.push(&at, "has no default".to_owned());
-                    } else if !missing.is_empty() {
+                    let missing: Vec<&str> = sets
+                        .iter()
+                        .filter(|set| {
+                            !rule
+                                .default_sets
+                                .get(*set)
+                                .is_some_and(|o| o.params.contains_key(&param.key))
+                        })
+                        .map(String::as_str)
+                        .collect();
+                    if !missing.is_empty() {
                         out.push(
                             &at,
                             format!(
@@ -531,19 +759,22 @@ impl Catalog {
         }
 
         // What differs per set.
-        for (base, over) in &rule.bases {
-            let at = format!("{at} base \"{base}\"");
-            if self.bases.is_empty() {
-                out.push(
-                    &at,
-                    "the catalog has no \"bases\", so a rule can't differ per set".to_owned(),
-                );
-            } else if !self.bases.contains(base) {
+        for (set, over) in &rule.default_sets {
+            let at = format!("{at} default set \"{set}\"");
+            if sets.is_empty() {
                 out.push(
                     &at,
                     format!(
-                        "\"{base}\" isn't one of the bases ({})",
-                        self.bases.join(", ")
+                        "category \"{}\" has no default sets, so a rule can't differ per set",
+                        rule.category
+                    ),
+                );
+            } else if !sets.contains(set) {
+                out.push(
+                    &at,
+                    format!(
+                        "\"{set}\" isn't one of its category's sets ({})",
+                        sets.join(", ")
                     ),
                 );
             }
@@ -589,97 +820,22 @@ impl Catalog {
             }
         }
     }
+}
 
-    /// Everything wrong in a rules file (its JSON) read against this catalog. The checkers load
-    /// rules files leniently ([`Rule::settings`]); this is the strict check for `rules check`,
-    /// Rule Editor and the rules repo's own check.
-    pub fn check_rules_file(&self, doc: &Value) -> Vec<CatalogProblem> {
-        let mut out = Problems::default();
-        match doc.get("version") {
-            Some(v) if v.as_u64() == Some(RULES_FILE_VERSION) => {}
-            Some(v) => out.push(
-                "version",
-                format!("is {v}, but rules files are version {RULES_FILE_VERSION}"),
-            ),
-            None => out.push(
-                "version",
-                format!("is missing; rules files are version {RULES_FILE_VERSION}"),
-            ),
-        }
-        let Some(profile) = doc.get("profile").and_then(Value::as_object) else {
-            out.push("profile", "is missing or isn't an object".to_owned());
-            return out.0;
-        };
-        match (profile.get("base"), self.bases.is_empty()) {
-            (None, _) => {}
-            (Some(_), true) => out.push(
-                "profile.base",
-                format!("{} has no default sets to choose from", self.tool),
-            ),
-            (Some(base), false) => {
-                if !base
-                    .as_str()
-                    .is_some_and(|b| self.bases.iter().any(|x| x == b))
-                {
-                    out.push(
-                        "profile.base",
-                        format!("{base} isn't one of {}", self.bases.join(", ")),
-                    );
-                }
+/// `since` is a version, and no newer than the app's own.
+fn check_since(since: &str, at: &str, app_version: Option<&Version>, out: &mut Problems) {
+    match Version::parse(since) {
+        None => out.push(at, format!("since \"{since}\" isn't a version like 0.9.0")),
+        Some(since_version) => {
+            if let Some(app) = app_version
+                && since_version > *app
+            {
+                out.push(
+                    at,
+                    format!("since \"{since}\" is newer than the app's own version"),
+                );
             }
         }
-        let Some(rules) = profile.get("rules").and_then(Value::as_object) else {
-            out.push("profile.rules", "is missing or isn't an object".to_owned());
-            return out.0;
-        };
-        for (id, entry) in rules {
-            let at = format!("rules[\"{id}\"]");
-            let Some(rule) = self.rule(id) else {
-                out.push(&at, format!("{} has no rule \"{id}\"", self.tool));
-                continue;
-            };
-            let Some(entry) = entry.as_object() else {
-                out.push(&at, "isn't an object".to_owned());
-                continue;
-            };
-            for (key, value) in entry {
-                match key.as_str() {
-                    "enabled" if !value.is_boolean() => {
-                        out.push(&at, "\"enabled\" isn't true or false".to_owned());
-                    }
-                    "severity" if serde_json::from_value::<Severity>(value.clone()).is_err() => {
-                        out.push(
-                            &at,
-                            format!("severity {value} isn't error, warning or info"),
-                        );
-                    }
-                    "note" if !value.is_string() => {
-                        out.push(&at, "\"note\" isn't text".to_owned());
-                    }
-                    "params" => match value.as_object() {
-                        None => out.push(&at, "\"params\" isn't an object".to_owned()),
-                        Some(params) => {
-                            for (key, value) in params {
-                                match rule.param(key) {
-                                    None => out.push(
-                                        &at,
-                                        format!("\"{key}\" isn't a parameter of this rule"),
-                                    ),
-                                    Some(param) => {
-                                        if let Err(why) = param.check_value(value, false) {
-                                            out.push(&format!("{at}.params.{key}"), why);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    "enabled" | "severity" | "note" => {}
-                    other => out.push(&at, format!("unknown field \"{other}\"")),
-                }
-            }
-        }
-        out.0
     }
 }
 
@@ -709,10 +865,10 @@ impl Rule {
         self.params.iter().find(|param| param.key == key)
     }
 
-    /// The rule's defaults in `base`'s set (`None`: the unnamed set, or a base the catalog
-    /// doesn't have).
-    pub fn defaults(&self, base: Option<&str>) -> RuleSettings {
-        let over = base.and_then(|base| self.bases.get(base));
+    /// The rule's defaults in `set`'s default set (`None`: the unnamed set, or a set its category
+    /// doesn't offer): Off unless it's on there, and every parameter with a default.
+    pub fn defaults(&self, set: Option<&str>) -> RuleSettings {
+        let over = set.and_then(|set| self.default_sets.get(set));
         let mut params = BTreeMap::new();
         for param in &self.params {
             let value = over
@@ -722,51 +878,46 @@ impl Rule {
                 params.insert(param.key.clone(), value.clone());
             }
         }
+        let on = over.and_then(|o| o.on).unwrap_or(self.default.on);
+        let severity = over
+            .and_then(|o| o.severity)
+            .unwrap_or(self.default.severity);
         RuleSettings {
-            enabled: over.and_then(|o| o.enabled).unwrap_or(self.default.enabled),
-            severity: over
-                .and_then(|o| o.severity)
-                .unwrap_or(self.default.severity),
+            severity: if on {
+                severity.into()
+            } else {
+                SettingSeverity::Off
+            },
             params,
             note: None,
         }
     }
 
-    /// The rule's settings for a rules file: the defaults in `base`'s set, with what `entry` (the
-    /// rule's object in the file, if listed) sets over them. Lenient, as the checkers load rules
-    /// files, which are written by hand:
-    /// - a listed rule is on unless it says `"enabled": false`: listing it is asking for it;
-    /// - an entry that can't be read (not an object, or an `enabled`, `severity`, `params` or
-    ///   `note` of the wrong type) takes the defaults whole;
-    /// - a parameter value the rule can't take (the wrong kind, out of range, not an option)
-    ///   keeps the default, and an alias reads as its option's value.
-    ///
-    /// [`Catalog::check_rules_file`] reports everything passed over.
-    pub fn settings(&self, base: Option<&str>, entry: Option<&Value>) -> RuleSettings {
-        let mut settings = self.defaults(base);
-        let Some(entry) =
-            entry.and_then(|entry| serde_json::from_value::<EntryIn>(entry.clone()).ok())
-        else {
+    /// The rule's settings for a file whose effective setting ([`EffectiveSetting`]) is
+    /// `setting`, or `None` when the rules don't mention the rule (it's Off). Lenient, as the
+    /// checkers read rules: a parameter the rules leave out, or give a value the rule can't take
+    /// (the wrong kind, out of range, not an option), takes the catalog's default, and an alias
+    /// reads as its option's value. `rules check` reports everything passed over.
+    pub fn settings(&self, setting: Option<&EffectiveSetting>) -> RuleSettings {
+        let mut settings = self.defaults(None);
+        settings.severity = setting.map_or(SettingSeverity::Off, |s| s.severity);
+        let Some(setting) = setting else {
             return settings;
         };
-        settings.enabled = entry.enabled.unwrap_or(true);
-        if let Some(severity) = entry.severity {
-            settings.severity = severity;
-        }
-        for (key, value) in &entry.params {
+        for (key, value) in &setting.params {
             if let Some(param) = self.param(key)
                 && param.check_value(value, false).is_ok()
             {
                 settings.params.insert(key.clone(), param.canonical(value));
             }
         }
-        settings.note = entry.note.filter(|note| !note.trim().is_empty());
+        settings.note = setting.note.clone().filter(|note| !note.trim().is_empty());
         settings
     }
 
     /// The texts a finding shows, before placeholders are filled: the rule's own, replaced by
-    /// `base`'s, replaced by `case`'s, one text at a time.
-    pub fn texts(&self, base: Option<&str>, case: Option<&str>) -> FindingTexts {
+    /// `set`'s, replaced by `case`'s, one text at a time.
+    pub fn texts(&self, set: Option<&str>, case: Option<&str>) -> FindingTexts {
         let mut texts = FindingTexts {
             title: self.title.clone(),
             what: self.what.clone(),
@@ -774,7 +925,7 @@ impl Rule {
             how: self.how.clone(),
         };
         let layers = [
-            base.and_then(|b| self.bases.get(b)).map(|o| &o.texts),
+            set.and_then(|s| self.default_sets.get(s)).map(|o| &o.texts),
             case.and_then(|c| self.cases.get(c)),
         ];
         for layer in layers.into_iter().flatten() {
@@ -1183,16 +1334,41 @@ impl Problems {
     }
 }
 
-const TOP_FIELDS: &[&str] = &["catalog", "tool", "version", "bases", "category", "rule"];
-const CATEGORY_FIELDS: &[&str] = &["id", "title"];
+const TOP_FIELDS: &[&str] = &[
+    "catalog",
+    "tool",
+    "version",
+    "rules_format",
+    "categories",
+    "rule_sets",
+    "rules",
+    "viewer",
+];
+const RULES_FORMAT_FIELDS: &[&str] = &["version", "since"];
+const CATEGORY_FIELDS: &[&str] = &["id", "name", "formats", "default_sets", "properties"];
+const PROPERTY_FIELDS: &[&str] = &["id", "title", "kind", "source", "since", "unit", "options"];
+const RULE_SET_FIELDS: &[&str] = &["id", "title"];
+const VIEWER_FIELDS: &[&str] = &["name", "program"];
 const RULE_FIELDS: &[&str] = &[
-    "id", "name", "category", "since", "title", "what", "why", "how", "measures", "default",
-    "base", "param", "case", "app",
+    "id",
+    "name",
+    "category",
+    "rule_set",
+    "since",
+    "title",
+    "description",
+    "what",
+    "why",
+    "how",
+    "measures",
+    "default",
+    "default_sets",
+    "params",
+    "cases",
+    "app",
 ];
-const DEFAULT_FIELDS: &[&str] = &["enabled", "severity"];
-const BASE_FIELDS: &[&str] = &[
-    "enabled", "severity", "params", "title", "what", "why", "how",
-];
+const DEFAULT_FIELDS: &[&str] = &["on", "severity"];
+const SET_FIELDS: &[&str] = &["on", "severity", "params", "title", "what", "why", "how"];
 const PARAM_FIELDS: &[&str] = &[
     "key", "kind", "unit", "scale", "min", "max", "options", "default", "label", "help",
 ];
@@ -1213,33 +1389,42 @@ fn unknown_fields(root: &Value) -> Vec<(String, String)> {
         return out;
     };
     scan(root, "top level", TOP_FIELDS, &mut out);
-    let each = |key: &str| -> Vec<&Map<String, Value>> {
-        root.get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-            .collect()
-    };
-    for category in each("category") {
+    if let Some(format) = root.get("rules_format").and_then(Value::as_object) {
+        scan(format, "rules_format", RULES_FORMAT_FIELDS, &mut out);
+    }
+    if let Some(viewer) = root.get("viewer").and_then(Value::as_object) {
+        scan(viewer, "viewer", VIEWER_FIELDS, &mut out);
+    }
+    for category in objects(root, "categories") {
         let at = format!("category \"{}\"", text_of(category, "id"));
         scan(category, &at, CATEGORY_FIELDS, &mut out);
+        for property in objects(category, "properties") {
+            let at = format!("{at} property \"{}\"", text_of(property, "id"));
+            scan(property, &at, PROPERTY_FIELDS, &mut out);
+            for option in objects(property, "options") {
+                scan(option, &format!("{at} option"), OPTION_FIELDS, &mut out);
+            }
+        }
     }
-    for rule in each("rule") {
+    for set in objects(root, "rule_sets") {
+        let at = format!("rule set \"{}\"", text_of(set, "id"));
+        scan(set, &at, RULE_SET_FIELDS, &mut out);
+    }
+    for rule in objects(root, "rules") {
         let at = format!("rule \"{}\"", text_of(rule, "id"));
         scan(rule, &at, RULE_FIELDS, &mut out);
         if let Some(default) = rule.get("default").and_then(Value::as_object) {
             scan(default, &format!("{at} default"), DEFAULT_FIELDS, &mut out);
         }
-        for (name, over) in objects_in(rule, "base") {
+        for (name, over) in objects_in(rule, "default_sets") {
             scan(
                 over,
-                &format!("{at} base \"{name}\""),
-                BASE_FIELDS,
+                &format!("{at} default set \"{name}\""),
+                SET_FIELDS,
                 &mut out,
             );
         }
-        for (name, case) in objects_in(rule, "case") {
+        for (name, case) in objects_in(rule, "cases") {
             scan(
                 case,
                 &format!("{at} case \"{name}\""),
@@ -1247,22 +1432,10 @@ fn unknown_fields(root: &Value) -> Vec<(String, String)> {
                 &mut out,
             );
         }
-        for param in rule
-            .get("param")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-        {
+        for param in objects(rule, "params") {
             let at = format!("{at} param \"{}\"", text_of(param, "key"));
             scan(param, &at, PARAM_FIELDS, &mut out);
-            for option in param
-                .get("options")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_object)
-            {
+            for option in objects(param, "options") {
                 scan(option, &format!("{at} option"), OPTION_FIELDS, &mut out);
             }
         }
@@ -1272,6 +1445,17 @@ fn unknown_fields(root: &Value) -> Vec<(String, String)> {
 
 fn text_of<'a>(object: &'a Map<String, Value>, key: &str) -> &'a str {
     object.get(key).and_then(Value::as_str).unwrap_or("?")
+}
+
+/// The objects in the array `object[key]`.
+fn objects<'a>(object: &'a Map<String, Value>, key: &str) -> Vec<&'a Map<String, Value>> {
+    object
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .collect()
 }
 
 /// The object-valued entries of the table `object[key]`.

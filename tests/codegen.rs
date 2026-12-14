@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use asset_rules::catalog::Catalog;
 use asset_rules::codegen;
+use asset_rules::rules::{EffectiveSetting, SettingSeverity};
 use serde_json::json;
 
 mod fire {
@@ -45,11 +46,11 @@ fn the_kept_code_is_what_the_generator_writes() {
 #[test]
 fn generate_checks_the_catalog_first() {
     let catalog_path = fixtures().join("catalogs/fire-cli.toml");
-    let code = codegen::generate(&catalog_path, "0.7.0").expect("no problems");
+    let code = codegen::generate(&catalog_path, "0.10.0").expect("no problems");
     assert!(code.contains("include_str!("), "{code}");
-    // The rules are newer than an app at 0.6.0.
+    // The rules, and the rules format, are newer than an app at 0.6.0.
     let error = codegen::generate(&catalog_path, "0.6.0").unwrap_err();
-    assert!(error.contains("has 14 problems"), "{error}");
+    assert!(error.contains("has 15 problems"), "{error}");
     assert!(
         error.contains("newer than the app's own version"),
         "{error}"
@@ -87,17 +88,14 @@ fn parameters_are_typed() {
         50.0
     );
 
-    // What a rules file sets, aliases read as their option's value.
+    // What the rules set, aliases read as their option's value.
     let format = RuleId::Format.rule();
-    let settings = format.settings(
-        None,
-        Some(&json!({ "params": { "allowed": ["PNG", "jpeg"] } })),
-    );
+    let settings = format.settings(Some(&effective("allowed", json!(["PNG", "jpeg"]))));
     assert_eq!(params::Format::read(&settings).allowed, ["png", "jpg"]);
 
-    // Per base, in 3D Review's.
+    // Per default set, in 3D Review's.
     use review::RuleId as Review;
-    let unit = |base| review::params::Unit::read(&Review::Unit.rule().defaults(Some(base))).target;
+    let unit = |set| review::params::Unit::read(&Review::Unit.rule().defaults(Some(set))).target;
     assert_eq!(unit("unity"), 1.0);
     assert_eq!(unit("unreal"), 0.01);
 }
@@ -107,7 +105,7 @@ fn found_fills_the_texts() {
     use fire::{Found, RuleId, found};
     let settings = RuleId::MaxSize
         .rule()
-        .settings(None, Some(&json!({ "params": { "max": 2048 } })));
+        .settings(Some(&effective("max", json!(2048))));
     let size: Found = found::MaxSize {
         width: "4096".into(),
         height: "4096".into(),
@@ -145,4 +143,13 @@ fn found_fills_the_texts() {
     // Nothing to name: a unit struct.
     let psd: Found = found::PsdComposite.into();
     assert!(psd.measures().is_empty());
+}
+
+/// An effective setting at Warning with one parameter.
+fn effective(key: &str, value: serde_json::Value) -> EffectiveSetting {
+    EffectiveSetting {
+        severity: SettingSeverity::Warning,
+        params: vec![(key.to_owned(), value)],
+        note: None,
+    }
 }
