@@ -28,6 +28,7 @@ pub mod cache;
 pub mod catalog;
 mod check;
 pub mod codegen;
+mod context;
 mod digest;
 mod explain;
 mod file;
@@ -41,10 +42,11 @@ pub mod rules;
 mod version;
 
 pub use check::{Level, Problem, ProblemKind};
+pub use context::Context;
 pub use explain::explain;
 pub use legacy::{
     ANY_STAGE, BranchStage, CHECKERS, FileType, Mode, Profile, RULES_VERSION, Rules, RulesError,
     SKIP_VERSION, Skip, TOOLS,
 };
 pub use pattern::Pattern;
-pub use resolve::{Context, Resolution, Resolved, SkippedBy, StageFrom, resolve};
+pub use resolve::{Resolution, Resolved, SkippedBy, StageFrom, resolve};

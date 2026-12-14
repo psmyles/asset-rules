@@ -1,0 +1,27 @@
+{
+  "version": 3,
+  "category": "textures",
+  "checker": "fire-cli",
+  "formats": ["png", "tga"],
+  "defaults": {
+    "texture.max_size": {"severity": "warning", "params": {"max": 4096}}
+  },
+  "types": [
+    {
+      "name": "Normal map",
+      "conditions": [
+        {"attribute": "name", "operator": "ends_with", "values": ["_N"]}
+      ],
+      "changes": {
+        "texture.max_size": {"params": {"max": 2048}}
+      }
+    },
+    {
+      "name": "Base colour",
+      "conditions": [
+        {"attribute": "name", "operator": "ends_with", "values": ["_D"]}
+      ],
+      "changes": {}
+    }
+  ]
+}

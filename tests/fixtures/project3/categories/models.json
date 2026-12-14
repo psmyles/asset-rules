@@ -1,0 +1,36 @@
+{
+  "version": 3,
+  "category": "models",
+  "checker": "review3d-cli",
+  "formats": ["fbx"],
+  "defaults": {
+    "mesh.triangles": {"severity": "warning", "params": {"max": 50000}}
+  },
+  "types": [
+    {
+      "name": "Environment mesh",
+      "mode": "enforce",
+      "conditions": [
+        {"attribute": "name", "operator": "starts_with", "values": ["SM_"]},
+        {"attribute": "folder", "operator": "in", "values": ["Assets/Art/Environment"]}
+      ],
+      "changes": {
+        "mesh.triangles": {"params": {"max": 100000}}
+      }
+    },
+    {
+      "name": "Static mesh",
+      "conditions": [
+        {"attribute": "name", "operator": "starts_with", "values": ["SM_"]}
+      ],
+      "changes": {}
+    },
+    {
+      "name": "Skinned mesh",
+      "conditions": [
+        {"attribute": "name", "operator": "starts_with", "values": ["SK_"]}
+      ],
+      "changes": {}
+    }
+  ]
+}

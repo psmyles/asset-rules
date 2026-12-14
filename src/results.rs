@@ -1,11 +1,12 @@
-//! Results v1: what both CLIs write with `--results` (AC10).
+//! Results version 2: what every checker writes with `--results` (Lookout's `docs/CHECKERS.md`).
 //!
-//! One shape for both checkers, so the Launcher window, the Unity tool and CI read one format.
+//! One shape for every checker, so the Asset Check window, the Unity tool and CI read one format.
 //! Every field is always written, as `null` when it has no value. Within a version fields are
 //! only ever added; a change to what one means is a new version.
 //!
-//! It follows the sketch in `asset-check-plan.md` §3, plus a top-level `findings` for what
-//! concerns the run rather than one file, such as a tool older than the rules require.
+//! Each file carries its category, its type and why it got it, the later types it also matches,
+//! and its mode. A top-level `findings` holds what concerns the run rather than one file, such as
+//! a tool older than the rules require.
 
 use std::error::Error;
 use std::fmt;
@@ -18,17 +19,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 use crate::file::write_replacing;
+use crate::rules::{Matched, Mode, Outcome, RulesRepo};
 use crate::version::Version;
-use crate::{Context, Mode, Pattern, Resolved, Rules, StageFrom};
 
 /// The `schema` every results file names.
 pub const SCHEMA: &str = "asset-check.results";
 
 /// The results version this crate writes and reads.
-pub const VERSION: u64 = 1;
-
-/// The rule id of the finding for a file no profile matches (AC6).
-pub const NO_PROFILE_RULE: &str = "file.no_profile";
+pub const VERSION: u64 = 2;
 
 /// The rule id of the finding for a tool older than `rules.json` requires.
 pub const TOO_OLD_RULE: &str = "tool.too_old";
@@ -44,7 +42,8 @@ pub struct Results {
     /// Findings about the run rather than any one file, e.g. [`TOO_OLD_RULE`].
     #[serde(default)]
     pub findings: Vec<Finding>,
-    /// The files this CLI looked at. Files of other tools' types, and ignored files, aren't listed.
+    /// The files this checker looked at: those of its categories, checked or skipped. Other
+    /// checkers' files, and files no category takes, aren't listed.
     pub files: Vec<FileResult>,
 }
 
@@ -59,15 +58,14 @@ pub struct ToolInfo {
 pub struct RulesInfo {
     /// The rules repo's commit, if known.
     pub commit: Option<String>,
-    /// [`Rules::digest`]: `sha256:<hex>` of `rules.json`.
+    /// [`RulesRepo::digest`]: `sha256:<hex>` of `rules.json` and the category files.
     pub digest: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextInfo {
-    /// The branch the stage came from; `null` for a detached HEAD.
+    /// The branch the files were committed to; `null` for a detached HEAD.
     pub branch: Option<String>,
-    pub mode: Mode,
 }
 
 /// What happened to one file.
@@ -75,16 +73,22 @@ pub struct ContextInfo {
 pub struct FileResult {
     /// Repository-relative, with `/` separators.
     pub path: String,
-    /// The file's type; `null` only if it wasn't resolved.
+    /// Its category's ID.
+    pub category: Option<String>,
+    /// Its type's name; `null` when it matches none and gets the category's defaults.
     #[serde(rename = "type")]
     pub kind: Option<String>,
-    /// The matching profile's id; `null` if none matched.
-    pub profile: Option<String>,
-    pub profile_label: Option<String>,
-    pub stage: Option<String>,
-    pub stage_from: Option<StageFrom>,
+    /// The type's conditions, each with the value it was tested on: why the file got its type.
+    #[serde(default)]
+    pub matched: Vec<MatchedEntry>,
+    /// Later types whose conditions also hold: how a wrongly sorted file shows itself.
+    #[serde(default)]
+    pub also_matches: Vec<String>,
+    /// Its mode, the type's, else the category's, else the project's; `null` when skipped.
+    pub mode: Option<Mode>,
     pub status: Status,
-    /// Why the file couldn't be checked or was skipped; `null` when it was checked.
+    /// Why the file couldn't be checked, or what skipped it ("outside Check", or a Skip entry's
+    /// label); `null` when it was checked.
     pub problem: Option<String>,
     #[serde(default)]
     pub findings: Vec<Finding>,
@@ -113,7 +117,25 @@ pub enum Severity {
     Error,
 }
 
-/// One thing a rule found in a file, with plain-language text for the artist (AC11).
+/// One of a type's conditions as it held for a file, as results write it: the condition as the
+/// category file has it, with the value it was tested on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MatchedEntry {
+    pub attribute: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+    pub operator: String,
+    pub values: Vec<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_case: bool,
+    /// The file's name, folder, extension or property value; `null` when there was none.
+    pub tested: Option<Value>,
+    /// A `.meta` condition of a file without a `.meta` file: left out, so the others decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out: bool,
+}
+
+/// One thing a rule found in a file, with plain-language text for the artist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
     /// The rule's id, e.g. `texture.max_size`.
@@ -186,89 +208,52 @@ impl<'de> Deserialize<'de> for Reserved {
 }
 
 impl FileResult {
-    /// A checked file that `resolved` applies to, with no findings yet.
-    pub fn resolved(path: impl Into<String>, resolved: &Resolved) -> FileResult {
+    /// A checked file, as `matched` says, with no findings yet.
+    pub fn checked(path: impl Into<String>, matched: &Matched<'_>) -> FileResult {
         FileResult {
             path: path.into(),
-            kind: Some(resolved.kind.clone()),
-            profile: Some(resolved.profile_id.clone()),
-            profile_label: Some(resolved.profile_label.clone()),
-            stage: Some(resolved.stage.clone()),
-            stage_from: Some(resolved.stage_from),
+            category: Some(matched.category.category.clone()),
+            kind: matched.kind.map(|kind| kind.name.clone()),
+            matched: matched
+                .matched
+                .iter()
+                .map(|condition| MatchedEntry {
+                    attribute: condition.condition.attribute.as_str().to_owned(),
+                    property: condition.condition.property.clone(),
+                    operator: condition.condition.operator.as_str().to_owned(),
+                    values: condition.condition.values.clone(),
+                    ignore_case: condition.condition.ignore_case,
+                    tested: condition.tested.clone(),
+                    left_out: condition.outcome == Outcome::LeftOut,
+                })
+                .collect(),
+            also_matches: matched
+                .also_matches
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            mode: Some(matched.mode),
             status: Status::Checked,
             problem: None,
             findings: Vec::new(),
         }
     }
 
-    /// A file of type `kind` that no profile matches, with its [`NO_PROFILE_RULE`] finding: a
-    /// warning, or an error in enforce mode, whose "how" lists the name patterns of `kind`.
-    pub fn unmatched(path: impl Into<String>, kind: &str, rules: &Rules) -> FileResult {
-        let path = path.into();
-        let name = Path::new(&path)
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    /// A file of `category` that the project's scope leaves out; `by` is what did ("outside
+    /// Check", or a Skip entry's label).
+    pub fn skipped(path: impl Into<String>, category: &str, by: impl Into<String>) -> FileResult {
         FileResult {
-            kind: Some(kind.to_owned()),
-            profile: None,
-            profile_label: None,
-            stage: None,
-            stage_from: None,
-            status: Status::Checked,
-            problem: None,
-            findings: vec![no_profile(&name, kind, rules)],
-            path,
+            path: path.into(),
+            category: Some(category.to_owned()),
+            kind: None,
+            matched: Vec::new(),
+            also_matches: Vec::new(),
+            mode: None,
+            status: Status::Skipped,
+            problem: Some(by.into()),
+            findings: Vec::new(),
         }
     }
-}
-
-/// The finding for a file named `name` (without its extension) that no profile of `kind` matches.
-fn no_profile(name: &str, kind: &str, rules: &Rules) -> Finding {
-    let severity = match rules.mode() {
-        Mode::Advise => Severity::Warning,
-        Mode::Enforce => Severity::Error,
-    };
-    let profiles: Vec<_> = rules
-        .profiles()
-        .iter()
-        .filter(|profile| profile.kind == kind)
-        .collect();
-    let choices: Vec<String> = profiles
-        .iter()
-        .map(|profile| {
-            let names = join(&profile.names, " or ");
-            match &profile.paths {
-                None => format!("{names} ({})", profile.label),
-                Some(paths) => format!("{names} in {} ({})", join(paths, " or "), profile.label),
-            }
-        })
-        .collect();
-    let how = if choices.is_empty() {
-        format!("No {kind} types are set up in the rules yet. Ask your technical artist.")
-    } else {
-        format!(
-            "Rename the file so its name, without the extension, matches one of these \
-             (* stands for any text): {}.",
-            choices.join(", ")
-        )
-    };
-    let patterns: Vec<&str> = profiles
-        .iter()
-        .flat_map(|profile| profile.names.iter().map(Pattern::as_str))
-        .collect();
-    let mut finding = Finding::new(
-        NO_PROFILE_RULE,
-        severity,
-        format!("Name doesn't match any {kind} type"),
-        format!("\"{name}\" doesn't match the name of any {kind} type."),
-        "Unity's import presets choose a file's settings by its name, so a file named outside \
-         these patterns gets the wrong import settings without anyone noticing.",
-        how,
-    );
-    finding.measured = object(json!({ "name": name }));
-    finding.limit = object(json!({ "names": patterns }));
-    finding
 }
 
 /// The finding for `tool` when it is older than `required`, at `severity`. `None` when it isn't,
@@ -306,11 +291,6 @@ fn product(tool: &str) -> &str {
     }
 }
 
-fn join(patterns: &[Pattern], separator: &str) -> String {
-    let texts: Vec<&str> = patterns.iter().map(Pattern::as_str).collect();
-    texts.join(separator)
-}
-
 fn object(value: Value) -> Option<Map<String, Value>> {
     match value {
         Value::Object(map) => Some(map),
@@ -329,12 +309,12 @@ struct Document<'a> {
 
 impl Results {
     /// Results for a run of `tool` against `rules`, with no files yet. `rules_commit` is the rules
-    /// repo's commit, if known.
+    /// repository's commit, if known; `branch` is the one the files are committed to.
     pub fn new(
         tool: ToolInfo,
-        rules: &Rules,
+        rules: &RulesRepo,
         rules_commit: Option<String>,
-        ctx: &Context,
+        branch: Option<String>,
     ) -> Results {
         Results {
             tool,
@@ -342,10 +322,7 @@ impl Results {
                 commit: rules_commit,
                 digest: rules.digest().to_owned(),
             },
-            context: ContextInfo {
-                branch: ctx.branch.clone(),
-                mode: rules.mode(),
-            },
+            context: ContextInfo { branch },
             findings: Vec::new(),
             files: Vec::new(),
         }

@@ -1,27 +1,27 @@
-//! The results cache (plan item 6).
+//! The results cache.
 
 mod common;
 
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use asset_rules::cache::{Cache, CacheKey, MAX_UNUSED, digest_file};
+use asset_rules::cache::{Cache, CacheKey, MAX_UNUSED};
 use asset_rules::git::{Repo, StagedFile};
 use asset_rules::results::{FileResult, Finding, Severity, Status, ToolInfo};
-use asset_rules::{Resolution, Resolved, Rules, StageFrom, resolve};
+use asset_rules::rules::{FileMatch, Mode, NoProperties, RulesRepo};
 use common::repo::TestRepo;
 use common::temp_dir;
 
-fn fixture() -> Rules {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project/rules.json");
-    Rules::load(&path).unwrap()
+fn fixture() -> RulesRepo {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format3/rules.json");
+    RulesRepo::load(&path).unwrap()
 }
 
 fn tool() -> ToolInfo {
     ToolInfo {
         name: "fire-cli".to_owned(),
-        version: "0.1.0".to_owned(),
+        version: "0.10.0".to_owned(),
     }
 }
 
@@ -38,32 +38,22 @@ fn too_large() -> Finding {
 
 /// What a CLI does for each staged file: use the cached entry if there is one, else check the
 /// file and store the entry for next time. Returns the entry, and whether it was cached.
-fn check(cache: &Cache, rules: &Rules, repo: &Repo, file: &StagedFile) -> (FileResult, bool) {
+fn check(cache: &Cache, rules: &RulesRepo, repo: &Repo, file: &StagedFile) -> (FileResult, bool) {
     let ctx = repo.context().unwrap();
-    let Resolution::Resolved(resolved) = resolve(rules, &ctx, Path::new(&file.path)) else {
-        panic!("{} resolves", file.path);
+    let matcher = rules.matcher();
+    let FileMatch::Checked(matched) =
+        matcher.match_file(&ctx.asset(Path::new(&file.path)), &mut NoProperties)
+    else {
+        panic!("{} is checked", file.path);
     };
-    let digest = digest_file(resolved.rules_file.as_deref().unwrap()).unwrap();
-    let key = CacheKey::new(&file.path, &file.blob, &resolved, &digest, &tool());
+    let key = CacheKey::new(&file.path, &file.blob, rules.digest(), &tool());
     if let Some(entry) = cache.get(&key) {
         return (entry, true);
     }
-    let mut entry = FileResult::resolved(&file.path, &resolved);
+    let mut entry = FileResult::checked(&file.path, &matched);
     entry.findings.push(too_large());
     cache.put(&key, &entry).unwrap();
     (entry, false)
-}
-
-/// A resolution to build keys from by hand.
-fn resolved() -> Resolved {
-    Resolved {
-        kind: "texture".to_owned(),
-        profile_id: "texture".to_owned(),
-        profile_label: "Texture".to_owned(),
-        stage: "production".to_owned(),
-        stage_from: StageFrom::Branch,
-        rules_file: Some(PathBuf::from("textures/texture.json")),
-    }
 }
 
 const PATH: &str = "Assets/Art/T_Crate_D.png";
@@ -71,13 +61,21 @@ const BLOB: &str = "8ab686eafeb1f44702738c8b0f24f2567c36da6d";
 const DIGEST: &str = "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
 
 fn key() -> CacheKey {
-    CacheKey::new(PATH, BLOB, &resolved(), DIGEST, &tool())
+    CacheKey::new(PATH, BLOB, DIGEST, &tool())
 }
 
 fn entry() -> FileResult {
-    let mut entry = FileResult::resolved(PATH, &resolved());
-    entry.findings.push(too_large());
-    entry
+    FileResult {
+        path: PATH.to_owned(),
+        category: Some("textures".to_owned()),
+        kind: Some("Base colour".to_owned()),
+        matched: Vec::new(),
+        also_matches: Vec::new(),
+        mode: Some(Mode::Advise),
+        status: Status::Checked,
+        problem: None,
+        findings: vec![too_large()],
+    }
 }
 
 /// Marks the entry for `key` as last used `days` days ago.
@@ -91,7 +89,7 @@ fn age(cache: &Cache, key: &CacheKey, days: u64) {
         .unwrap();
 }
 
-// --- The plan's done criterion ---------------------------------------------------------------
+// --- Reading from the cache ------------------------------------------------------------------
 
 #[test]
 fn a_second_check_of_an_unchanged_file_reads_from_the_cache() {
@@ -129,64 +127,25 @@ fn changing_any_one_key_part_misses() {
         name: name.to_owned(),
         version: version.to_owned(),
     };
-    let with = |change: fn(&mut Resolved)| {
-        let mut resolved = resolved();
-        change(&mut resolved);
-        CacheKey::new(PATH, BLOB, &resolved, DIGEST, &tool())
-    };
     let other_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
     let misses = [
-        // The parts AC15 names:
         (
             "blob",
-            CacheKey::new(PATH, &BLOB.replace('8', "9"), &resolved(), DIGEST, &tool()),
+            CacheKey::new(PATH, &BLOB.replace('8', "9"), DIGEST, &tool()),
         ),
-        (
-            "rules file",
-            CacheKey::new(PATH, BLOB, &resolved(), other_digest, &tool()),
-        ),
+        ("rules", CacheKey::new(PATH, BLOB, other_digest, &tool())),
         (
             "tool name",
-            CacheKey::new(
-                PATH,
-                BLOB,
-                &resolved(),
-                DIGEST,
-                &other_tool("review3d-cli", "0.1.0"),
-            ),
+            CacheKey::new(PATH, BLOB, DIGEST, &other_tool("review3d-cli", "0.10.0")),
         ),
         (
             "tool version",
-            CacheKey::new(
-                PATH,
-                BLOB,
-                &resolved(),
-                DIGEST,
-                &other_tool("fire-cli", "0.1.1"),
-            ),
+            CacheKey::new(PATH, BLOB, DIGEST, &other_tool("fire-cli", "0.10.1")),
         ),
-        ("stage", with(|r| r.stage = "prototype".to_owned())),
-        // And what the entry records:
         (
             "path",
-            CacheKey::new(
-                "Assets/Art/T_Copy_D.png",
-                BLOB,
-                &resolved(),
-                DIGEST,
-                &tool(),
-            ),
+            CacheKey::new("Assets/Art/T_Copy_D.png", BLOB, DIGEST, &tool()),
         ),
-        ("type", with(|r| r.kind = "image".to_owned())),
-        (
-            "profile",
-            with(|r| r.profile_id = "prop-texture".to_owned()),
-        ),
-        (
-            "label",
-            with(|r| r.profile_label = "Prop texture".to_owned()),
-        ),
-        ("stage source", with(|r| r.stage_from = StageFrom::Project)),
     ];
     for (part, key) in misses {
         assert_eq!(cache.get(&key), None, "a different {part} misses");
@@ -221,12 +180,6 @@ fn an_entry_that_cant_be_read_is_a_miss_and_is_removed() {
     assert!(!cache.path(&key()).exists());
 }
 
-#[test]
-fn the_rules_file_digest_is_its_sha256() {
-    let rules = fixture();
-    assert_eq!(digest_file(rules.path()).unwrap(), rules.digest());
-}
-
 // --- Pruning ---------------------------------------------------------------------------------
 
 #[test]
@@ -235,7 +188,7 @@ fn entries_unused_for_30_days_are_pruned() {
     let dir = temp_dir();
     let cache = Cache::at(dir.path().join("cache"));
     let recent = key();
-    let old = CacheKey::new("Assets/Art/T_Old_D.png", BLOB, &resolved(), DIGEST, &tool());
+    let old = CacheKey::new("Assets/Art/T_Old_D.png", BLOB, DIGEST, &tool());
     cache.put(&recent, &entry()).unwrap();
     cache.put(&old, &entry()).unwrap();
     age(&cache, &recent, 29);

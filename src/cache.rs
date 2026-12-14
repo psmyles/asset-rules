@@ -1,5 +1,5 @@
-//! The results cache (AC15): a file already checked isn't checked again until something that
-//! decides its results changes.
+//! The results cache: a file already checked isn't checked again until something that decides
+//! its results changes.
 //!
 //! The Fork command "Check staged files" fills it, so the hook at commit time is instant for the
 //! files already checked. Every entry is one file, `<cache>/<key[0..2]>/<key>.json`, holding the
@@ -10,8 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::Resolved;
-use crate::digest::{sha256, sha256_hex};
+use crate::digest::sha256_hex;
 use crate::file::write_replacing;
 use crate::git::Repo;
 use crate::results::{FileResult, Status, ToolInfo};
@@ -20,7 +19,7 @@ use crate::results::{FileResult, Status, ToolInfo};
 pub const MAX_UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Part of every key, so a change to how entries are stored misses every old one.
-const FORMAT: &str = "asset-check.cache 1";
+const FORMAT: &str = "asset-check.cache 2";
 
 /// The cached results entries of one repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,33 +32,15 @@ pub struct Cache {
 pub struct CacheKey(String);
 
 impl CacheKey {
-    /// The key for checking the staged `blob` at repository path `path`, which resolved to
-    /// `resolved`, with `tool` and the rules file whose [`digest_file`] is `rules_digest`.
+    /// The key for checking the staged `blob` at repository path `path` with `tool`, against the
+    /// rules whose [`RulesRepo::digest`](crate::rules::RulesRepo::digest) is `rules_digest`.
     ///
-    /// Made of the blob id, the rules file's digest, the tool's name and version, and the stage
-    /// (AC15); and also of the path and the rest of the resolution, which the entry records. A
-    /// copy of a file, or a profile relabelled in `rules.json`, then never gets an entry that
-    /// names another path or the old label.
-    pub fn new(
-        path: &str,
-        blob: &str,
-        resolved: &Resolved,
-        rules_digest: &str,
-        tool: &ToolInfo,
-    ) -> CacheKey {
-        let parts = [
-            FORMAT,
-            &tool.name,
-            &tool.version,
-            blob,
-            rules_digest,
-            &resolved.stage,
-            path,
-            &resolved.kind,
-            &resolved.profile_id,
-            &resolved.profile_label,
-            resolved.stage_from.as_str(),
-        ];
+    /// Made of the blob id, the rules' digest, the tool's name and version, and the path. The
+    /// rules decide a file's category, type and mode from its path and content, so nothing else
+    /// does; a copy of a file at another path never gets an entry that names the first. (When
+    /// conditions read `.meta` files, the `.meta` file's blob joins the key.)
+    pub fn new(path: &str, blob: &str, rules_digest: &str, tool: &ToolInfo) -> CacheKey {
+        let parts = [FORMAT, &tool.name, &tool.version, blob, rules_digest, path];
         // NUL never appears in any part, so no two lists of parts join to the same text.
         CacheKey(sha256_hex(parts.join("\0").as_bytes()))
     }
@@ -68,11 +49,6 @@ impl CacheKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// `sha256:<hex>` of the file at `path`: what [`CacheKey::new`] takes for the rules file.
-pub fn digest_file(path: &Path) -> io::Result<String> {
-    Ok(sha256(&fs::read(path)?))
 }
 
 impl Cache {

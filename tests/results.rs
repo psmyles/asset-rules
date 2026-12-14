@@ -1,16 +1,17 @@
-//! Results v1: the format, writing and reading it, and the exit code (plan item 4).
+//! Results version 2: the format, writing and reading it, the exit code, and results made from
+//! matching.
 
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use asset_rules::results::{
-    ContextInfo, FileResult, Finding, NO_PROFILE_RULE, Results, ResultsError, RulesInfo, Severity,
+    ContextInfo, FileResult, Finding, MatchedEntry, Results, ResultsError, RulesInfo, Severity,
     Status, ToolInfo,
 };
-use asset_rules::{Context, Mode, Resolution, Rules, StageFrom, resolve};
-use common::{sketch, temp_dir, write_rules};
+use asset_rules::rules::{AssetPath, FileMatch, Mode, NoProperties, RulesRepo};
+use common::temp_dir;
 use serde_json::{Map, Value, json};
 
 fn object(value: Value) -> Option<Map<String, Value>> {
@@ -20,40 +21,46 @@ fn object(value: Value) -> Option<Map<String, Value>> {
     }
 }
 
-/// The results sketched in `asset-check-plan.md` §3, built through the API.
-fn sketch_results() -> Results {
+/// The results in CHECKERS.md's example, built through the API.
+fn example_results() -> Results {
     let mut finding = Finding::new(
-        "texture.max_size",
+        "texture.alpha_required",
         Severity::Error,
-        "Too large",
-        "4096×4096. Prop textures may be at most 2048×2048.",
-        "On Quest a texture this size takes 16 MB of memory…",
-        "Scale the image down to 2048×2048 in Photoshop (Image > Image Size) and save it again.",
+        "Alpha channel needed",
+        "It has no alpha channel, but this type of texture needs one.",
+        "…",
+        "…",
     );
-    finding.note = Some("Quest budget for props.".to_owned());
-    finding.measured = object(json!({ "width": 4096, "height": 4096 }));
-    finding.limit = object(json!({ "max": 2048 }));
+    finding.measured = object(json!({ "channels": 3 }));
     Results {
         tool: ToolInfo {
             name: "fire-cli".to_owned(),
-            version: "0.1.0".to_owned(),
+            version: "0.10.0".to_owned(),
         },
         rules: RulesInfo {
-            commit: Some("1a2b3c4".to_owned()),
-            digest: "sha256:…".to_owned(),
+            commit: Some("aee1670".to_owned()),
+            digest: "sha256:1ec75052…".to_owned(),
         },
         context: ContextInfo {
-            branch: Some("main".to_owned()),
-            mode: Mode::Advise,
+            branch: Some("feature/asset-check".to_owned()),
         },
         findings: vec![],
         files: vec![FileResult {
-            path: "Assets/Art/Props/T_Crate_D.png".to_owned(),
-            kind: Some("texture".to_owned()),
-            profile: Some("prop-texture".to_owned()),
-            profile_label: Some("Prop texture".to_owned()),
-            stage: Some("production".to_owned()),
-            stage_from: Some(StageFrom::Branch),
+            path: "Assets/Content/Prefabs/Road_Kit/Decals/Textures/T_Decal_Road_Manhole_N.png"
+                .to_owned(),
+            category: Some("textures".to_owned()),
+            kind: Some("Mask".to_owned()),
+            matched: vec![MatchedEntry {
+                attribute: "name".to_owned(),
+                property: None,
+                operator: "matches".to_owned(),
+                values: vec![json!("T_*_M*")],
+                ignore_case: false,
+                tested: Some(json!("T_Decal_Road_Manhole_N")),
+                left_out: false,
+            }],
+            also_matches: vec!["Normal map".to_owned()],
+            mode: Some(Mode::Advise),
             status: Status::Checked,
             problem: None,
             findings: vec![finding],
@@ -61,31 +68,29 @@ fn sketch_results() -> Results {
     }
 }
 
-/// The §3 sketch, verbatim, plus the run's `findings` (empty here), which the sketch didn't have.
-fn sketch_json() -> Value {
+/// CHECKERS.md's example, verbatim.
+fn example_json() -> Value {
     json!({
       "schema": "asset-check.results",
-      "version": 1,
-      "tool": { "name": "fire-cli", "version": "0.1.0" },
-      "rules": { "commit": "1a2b3c4", "digest": "sha256:…" },
-      "context": { "branch": "main", "mode": "advise" },
+      "version": 2,
+      "tool": {"name": "fire-cli", "version": "0.10.0"},
+      "rules": {"commit": "aee1670", "digest": "sha256:1ec75052…"},
+      "context": {"branch": "feature/asset-check"},
       "findings": [],
       "files": [
         {
-          "path": "Assets/Art/Props/T_Crate_D.png",
-          "type": "texture", "profile": "prop-texture", "profile_label": "Prop texture",
-          "stage": "production", "stage_from": "branch",
-          "status": "checked", "problem": null,
+          "path": "Assets/Content/Prefabs/Road_Kit/Decals/Textures/T_Decal_Road_Manhole_N.png",
+          "category": "textures",
+          "type": "Mask",
+          "matched": [
+            {"attribute": "name", "operator": "matches", "values": ["T_*_M*"], "tested": "T_Decal_Road_Manhole_N"}
+          ],
+          "also_matches": ["Normal map"],
+          "mode": "advise",
+          "status": "checked",
+          "problem": null,
           "findings": [
-            {
-              "rule": "texture.max_size", "severity": "error", "title": "Too large",
-              "what": "4096×4096. Prop textures may be at most 2048×2048.",
-              "why": "On Quest a texture this size takes 16 MB of memory…",
-              "how": "Scale the image down to 2048×2048 in Photoshop (Image > Image Size) and save it again.",
-              "note": "Quest budget for props.",
-              "measured": { "width": 4096, "height": 4096 }, "limit": { "max": 2048 },
-              "objects": [], "fix": null
-            }
+            {"rule": "texture.alpha_required", "severity": "error", "title": "Alpha channel needed", "what": "It has no alpha channel, but this type of texture needs one.", "why": "…", "how": "…", "note": null, "measured": {"channels": 3}, "limit": null, "objects": [], "fix": null}
           ]
         }
       ]
@@ -100,25 +105,6 @@ fn keys_in_order(json: &str) -> Vec<&str> {
         .collect()
 }
 
-fn fixture() -> Rules {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project/rules.json");
-    Rules::load(&path).unwrap()
-}
-
-fn tool() -> ToolInfo {
-    ToolInfo {
-        name: "review3d-cli".to_owned(),
-        version: "0.9.0".to_owned(),
-    }
-}
-
-fn context(branch: Option<&str>) -> Context {
-    Context {
-        repo_root: PathBuf::from("/repo"),
-        branch: branch.map(str::to_owned),
-    }
-}
-
 /// A finding of `severity` and nothing else.
 fn finding(severity: Severity) -> Finding {
     Finding::new("test.rule", severity, "Title", "What.", "Why.", "How.")
@@ -128,11 +114,11 @@ fn finding(severity: Severity) -> Finding {
 fn checked(severities: &[Severity]) -> FileResult {
     FileResult {
         path: "Assets/T_Crate_D.png".to_owned(),
-        kind: Some("texture".to_owned()),
-        profile: Some("texture".to_owned()),
-        profile_label: Some("Texture".to_owned()),
-        stage: Some("prototype".to_owned()),
-        stage_from: Some(StageFrom::Project),
+        category: Some("textures".to_owned()),
+        kind: None,
+        matched: Vec::new(),
+        also_matches: Vec::new(),
+        mode: Some(Mode::Advise),
         status: Status::Checked,
         problem: None,
         findings: severities.iter().copied().map(finding).collect(),
@@ -142,18 +128,15 @@ fn checked(severities: &[Severity]) -> FileResult {
 // --- The format ------------------------------------------------------------------------------
 
 #[test]
-fn the_json_matches_the_sketch() {
-    let json = sketch_results().to_json();
-    let written: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(written, sketch_json());
+fn the_json_matches_the_example() {
+    let written: Value = serde_json::from_str(&example_results().to_json()).unwrap();
+    assert_eq!(written, example_json());
 }
 
 #[test]
-fn keys_are_written_in_the_sketchs_order() {
-    // Except inside `measured` and `limit`, which are JSON objects the CLI fills: serde_json
-    // writes their keys sorted (keeping insertion order would need its `preserve_order` feature
-    // and two more dependencies).
-    let json = sketch_results().to_json();
+fn keys_are_written_in_the_examples_order() {
+    // Except inside `measured` and `limit`, which are JSON objects the checker fills.
+    let json = example_results().to_json();
     assert_eq!(
         keys_in_order(&json),
         [
@@ -167,15 +150,18 @@ fn keys_are_written_in_the_sketchs_order() {
             "digest",
             "context",
             "branch",
-            "mode",
             "findings",
             "files",
             "path",
+            "category",
             "type",
-            "profile",
-            "profile_label",
-            "stage",
-            "stage_from",
+            "matched",
+            "attribute",
+            "operator",
+            "values",
+            "tested",
+            "also_matches",
+            "mode",
             "status",
             "problem",
             "findings",
@@ -187,10 +173,8 @@ fn keys_are_written_in_the_sketchs_order() {
             "how",
             "note",
             "measured",
-            "height",
-            "width",
+            "channels",
             "limit",
-            "max",
             "objects",
             "fix",
         ]
@@ -199,29 +183,32 @@ fn keys_are_written_in_the_sketchs_order() {
 
 #[test]
 fn empty_values_are_written_as_null_not_left_out() {
-    let mut results = sketch_results();
+    let mut results = example_results();
     results.rules.commit = None;
     results.context.branch = None;
+    results.files.push(FileResult::skipped(
+        "Assets/Plugins/T_Vendor.png",
+        "textures",
+        "Third-party",
+    ));
     results.files.push(FileResult {
-        path: "Assets/Art/T_Broken.png".to_owned(),
-        kind: Some("texture".to_owned()),
-        profile: None,
-        profile_label: None,
-        stage: None,
-        stage_from: None,
         status: Status::Unreadable,
         problem: Some("The file is a Git LFS pointer. Run git lfs pull.".to_owned()),
-        findings: vec![finding(Severity::Info)],
+        ..checked(&[Severity::Info])
     });
     let written: Value = serde_json::from_str(&results.to_json()).unwrap();
     assert_eq!(written["rules"]["commit"], Value::Null);
     assert_eq!(written["context"]["branch"], Value::Null);
-    let file = &written["files"][1];
-    for key in ["profile", "profile_label", "stage", "stage_from"] {
-        assert_eq!(file.get(key), Some(&Value::Null), "{key}");
-    }
-    assert_eq!(file["status"], "unreadable");
-    let finding = &file["findings"][0];
+    let skipped = &written["files"][1];
+    assert_eq!(skipped["type"], Value::Null);
+    assert_eq!(skipped["mode"], Value::Null);
+    assert_eq!(skipped["matched"], json!([]));
+    assert_eq!(skipped["also_matches"], json!([]));
+    assert_eq!(skipped["status"], "skipped");
+    assert_eq!(skipped["problem"], "Third-party");
+    let unreadable = &written["files"][2];
+    assert_eq!(unreadable["status"], "unreadable");
+    let finding = &unreadable["findings"][0];
     for key in ["note", "measured", "limit", "fix"] {
         assert_eq!(finding.get(key), Some(&Value::Null), "{key}");
     }
@@ -229,28 +216,41 @@ fn empty_values_are_written_as_null_not_left_out() {
     assert_eq!(finding["severity"], "info");
 }
 
+#[test]
+fn a_property_condition_and_a_left_out_one_are_written_as_such() {
+    let entry = MatchedEntry {
+        attribute: "property".to_owned(),
+        property: Some("meta.texture_type".to_owned()),
+        operator: "in".to_owned(),
+        values: vec![json!("normal_map")],
+        ignore_case: false,
+        tested: None,
+        left_out: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&entry).unwrap(),
+        json!({"attribute": "property", "property": "meta.texture_type", "operator": "in",
+               "values": ["normal_map"], "tested": null, "left_out": true})
+    );
+}
+
 // --- Writing and reading ---------------------------------------------------------------------
 
 #[test]
 fn results_round_trip_through_a_file() {
-    let mut results = sketch_results();
-    results.context.mode = Mode::Enforce;
+    let mut results = example_results();
     results.context.branch = None;
     let mut with_objects = finding(Severity::Warning);
     with_objects.objects = vec!["Body".to_owned(), "Head_LOD0".to_owned()];
     results.files.push(FileResult {
         findings: vec![with_objects, finding(Severity::Info)],
+        mode: Some(Mode::Enforce),
         ..checked(&[])
     });
-    results.files.push(FileResult {
-        status: Status::Skipped,
-        problem: Some("Skipped.".to_owned()),
-        ..checked(&[])
-    });
-    results.files.push(FileResult::unmatched(
-        "Assets/Crate.fbx",
-        "model",
-        &fixture(),
+    results.files.push(FileResult::skipped(
+        "Packages/T_A.png",
+        "textures",
+        "outside Check",
     ));
 
     let dir = temp_dir();
@@ -263,7 +263,7 @@ fn results_round_trip_through_a_file() {
 fn writing_creates_the_folder_and_replaces_an_earlier_file() {
     let dir = temp_dir();
     let path = dir.path().join("out/asset-check/results.json");
-    let mut results = sketch_results();
+    let mut results = example_results();
     results.write(&path).unwrap();
     results.files.clear();
     results.write(&path).unwrap();
@@ -281,7 +281,7 @@ fn a_failed_write_leaves_no_temporary_file() {
     let dir = temp_dir();
     let path = dir.path().join("results.json");
     fs::create_dir(&path).unwrap();
-    assert!(sketch_results().write(&path).is_err());
+    assert!(example_results().write(&path).is_err());
     let names: Vec<String> = fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -292,28 +292,28 @@ fn a_failed_write_leaves_no_temporary_file() {
 
 #[test]
 fn reading_ignores_fields_it_doesnt_know_and_whatever_fix_holds() {
-    let mut json = sketch_json();
-    json["generator"] = json!("fire-cli 0.2.0");
+    let mut json = example_json();
+    json["generator"] = json!("fire-cli 0.11.0");
     json["files"][0]["findings"][0]["fix"] = json!({ "action": "resize", "to": 2048 });
     json["files"][0]["findings"][0]["confidence"] = json!(0.9);
     let dir = temp_dir();
     let path = dir.write("results.json", &json.to_string());
-    assert_eq!(Results::read(&path).unwrap(), sketch_results());
+    assert_eq!(Results::read(&path).unwrap(), example_results());
 }
 
 #[test]
 fn reading_refuses_another_schema_or_version() {
     let dir = temp_dir();
-    let other_version = dir.write(
-        "v2.json",
-        &json!({ "schema": "asset-check.results", "version": 2 }).to_string(),
+    let old = dir.write(
+        "v1.json",
+        &json!({ "schema": "asset-check.results", "version": 1 }).to_string(),
     );
-    let error = Results::read(&other_version).unwrap_err();
+    let error = Results::read(&old).unwrap_err();
     assert!(
         matches!(
             &error,
             ResultsError::Schema {
-                version: Some(2),
+                version: Some(1),
                 ..
             }
         ),
@@ -335,22 +335,22 @@ fn reading_refuses_another_schema_or_version() {
 
 #[test]
 fn exit_code_is_0_with_nothing_at_warning_or_worse() {
-    let mut results = sketch_results();
+    let mut results = example_results();
     results.files = vec![];
     assert_eq!(results.exit_code(), 0);
     results.files = vec![checked(&[]), checked(&[Severity::Info, Severity::Info])];
     assert_eq!(results.exit_code(), 0);
-    results.files.push(FileResult {
-        status: Status::Skipped,
-        problem: Some("Skipped.".to_owned()),
-        ..checked(&[])
-    });
+    results.files.push(FileResult::skipped(
+        "Packages/T_A.png",
+        "textures",
+        "outside Check",
+    ));
     assert_eq!(results.exit_code(), 0);
 }
 
 #[test]
 fn exit_code_is_1_for_a_warning_an_error_or_an_unreadable_file() {
-    let mut results = sketch_results();
+    let mut results = example_results();
     results.files = vec![checked(&[Severity::Info, Severity::Warning])];
     assert_eq!(results.exit_code(), 1);
     results.files = vec![checked(&[]), checked(&[Severity::Error])];
@@ -363,112 +363,72 @@ fn exit_code_is_1_for_a_warning_an_error_or_an_unreadable_file() {
     assert_eq!(results.exit_code(), 1);
 }
 
-// --- From resolution -------------------------------------------------------------------------
+// --- From matching ---------------------------------------------------------------------------
+
+fn fixture() -> RulesRepo {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format3/rules.json");
+    RulesRepo::load(&path).unwrap()
+}
 
 #[test]
-fn new_results_record_the_rules_and_context() {
+fn new_results_record_the_rules_and_branch() {
     let rules = fixture();
-    let results = Results::new(tool(), &rules, Some("1a2b3c4".to_owned()), &context(None));
-    assert_eq!(results.tool, tool());
+    let tool = ToolInfo {
+        name: "fire-cli".to_owned(),
+        version: "0.10.0".to_owned(),
+    };
+    let results = Results::new(
+        tool.clone(),
+        &rules,
+        Some("1a2b3c4".to_owned()),
+        Some("main".to_owned()),
+    );
+    assert_eq!(results.tool, tool);
     assert_eq!(results.rules.digest, rules.digest());
     assert_eq!(results.rules.commit.as_deref(), Some("1a2b3c4"));
-    assert_eq!(results.context.branch, None);
-    assert_eq!(results.context.mode, Mode::Advise);
+    assert_eq!(results.context.branch.as_deref(), Some("main"));
     assert_eq!(results.files, []);
 }
 
 #[test]
-fn a_resolved_file_records_its_profile_and_stage() {
+fn a_checked_file_records_its_category_type_why_and_mode() {
     let rules = fixture();
-    let path = "Assets/Characters/SK_Hero.fbx";
-    let Resolution::Resolved(resolved) = resolve(&rules, &context(Some("main")), Path::new(path))
+    let matcher = rules.matcher();
+    let path = "Assets/Content/Rocks/T_Rock_N.png";
+    let FileMatch::Checked(matched) =
+        matcher.match_file(&AssetPath::from_relative(path), &mut NoProperties)
     else {
-        panic!("resolves");
+        panic!("not checked");
     };
-    let file = FileResult::resolved(path, &resolved);
-    assert_eq!(
-        file,
-        FileResult {
-            path: path.to_owned(),
-            kind: Some("model".to_owned()),
-            profile: Some("character-model".to_owned()),
-            profile_label: Some("Character model".to_owned()),
-            stage: Some("production".to_owned()),
-            stage_from: Some(StageFrom::Branch),
-            status: Status::Checked,
-            problem: None,
-            findings: vec![],
-        }
-    );
-}
-
-#[test]
-fn an_unmatched_file_gets_a_no_profile_finding_listing_the_names() {
-    let file = FileResult::unmatched("Assets/Art/ComfyUI_00042_.png", "texture", &fixture());
-    assert_eq!(file.kind.as_deref(), Some("texture"));
-    assert_eq!(
-        (file.profile.as_deref(), file.stage.as_deref()),
-        (None, None)
-    );
+    let file = FileResult::checked(path, &matched);
+    assert_eq!(file.category.as_deref(), Some("textures"));
+    assert_eq!(file.kind.as_deref(), Some("Normal map"));
+    assert_eq!(file.mode, Some(Mode::Advise));
     assert_eq!(file.status, Status::Checked);
-    let [finding] = file.findings.as_slice() else {
-        panic!("one finding: {:?}", file.findings);
+    let tested: Vec<_> = file.matched.iter().map(|m| m.tested.clone()).collect();
+    assert_eq!(
+        tested,
+        [Some(json!("T_Rock_N")), Some(json!("Assets/Content/Rocks"))]
+    );
+    assert_eq!(file.matched[1].operator, "not_in");
+
+    // A file no type takes has no type, and gets the defaults.
+    let path = "Assets/Content/Rocks/T_Rock_D.png";
+    let FileMatch::Checked(matched) =
+        matcher.match_file(&AssetPath::from_relative(path), &mut NoProperties)
+    else {
+        panic!("not checked");
     };
-    assert_eq!(finding.rule, NO_PROFILE_RULE);
-    assert_eq!(finding.severity, Severity::Warning);
-    assert_eq!(finding.title, "Name doesn't match any texture type");
-    assert_eq!(
-        finding.what,
-        "\"ComfyUI_00042_\" doesn't match the name of any texture type."
-    );
-    assert_eq!(
-        finding.how,
-        "Rename the file so its name, without the extension, matches one of these (* stands for \
-         any text): T_*_N (Normal map), T_* (Texture)."
-    );
-    assert_eq!(
-        finding.measured,
-        object(json!({ "name": "ComfyUI_00042_" }))
-    );
-    assert_eq!(finding.limit, object(json!({ "names": ["T_*_N", "T_*"] })));
-}
+    let file = FileResult::checked(path, &matched);
+    assert_eq!((file.kind, file.matched.len()), (None, 0));
 
-#[test]
-fn the_no_profile_how_shows_paths_and_alternatives() {
-    let file = FileResult::unmatched("Assets/Crate.fbx", "model", &fixture());
-    assert_eq!(
-        file.findings[0].how,
-        "Rename the file so its name, without the extension, matches one of these (* stands for \
-         any text): SK_* or CH_* (Character model), SM_* in Assets/Art/Environment/** \
-         (Environment prop), SM_* (Prop)."
-    );
-}
-
-#[test]
-fn no_profile_is_an_error_in_enforce_mode() {
-    let mut rules = sketch();
-    rules["mode"] = json!("enforce");
-    let dir = temp_dir();
-    let rules = Rules::load(&write_rules(&dir, &rules)).unwrap();
-    let file = FileResult::unmatched("Assets/Crate.png", "texture", &rules);
-    assert_eq!(file.findings[0].severity, Severity::Error);
-}
-
-#[test]
-fn the_repository_path_of_an_absolute_file() {
-    let dir = temp_dir();
-    let ctx = Context {
-        repo_root: dir.path().to_owned(),
-        branch: None,
+    // A skipped file names what skipped it.
+    let path = "Assets/Plugins/T_Vendor.png";
+    let FileMatch::Skipped { category, by } =
+        matcher.match_file(&AssetPath::from_relative(path), &mut NoProperties)
+    else {
+        panic!("not skipped");
     };
-    let file = dir.path().join("Assets").join("Art").join("T_Crate_D.png");
-    assert_eq!(
-        ctx.repo_path(&file).as_deref(),
-        Some("Assets/Art/T_Crate_D.png")
-    );
-    assert_eq!(
-        ctx.repo_path(Path::new("./Assets/T.png")).as_deref(),
-        Some("Assets/T.png")
-    );
-    assert_eq!(ctx.repo_path(Path::new("../T.png")), None);
+    let file = FileResult::skipped(path, &category.category, by.describe(&rules.project));
+    assert_eq!(file.problem.as_deref(), Some("Third-party or editor-only"));
 }

@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "mode": "advise",
+  "check": ["Assets/**"],
+  "skip": [
+    {
+      "label": "Third-party",
+      "conditions": [
+        {"attribute": "folder", "operator": "in", "values": ["Assets/Plugins"]}
+      ]
+    }
+  ],
+  "requires": {"fire-cli": "0.10.0", "review3d-cli": "0.11.0"},
+  "categories": ["textures", "models"]
+}

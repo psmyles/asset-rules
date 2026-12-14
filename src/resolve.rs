@@ -6,27 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BranchStage, Profile, Rules, Skip};
-
-/// What resolution needs to know besides the file's path.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Context {
-    /// The repository's top folder (`git rev-parse --show-toplevel`). Absolute paths given to
-    /// [`resolve`] are made relative to it.
-    pub repo_root: PathBuf,
-    /// The branch the file is being committed to, or a pull request's target branch (AC18).
-    /// `None` for a detached HEAD, which matches no branch rule.
-    pub branch: Option<String>,
-}
-
-impl Context {
-    /// `path` relative to the repository's top folder with `/` separators, as results and
-    /// `paths` patterns use it, or `None` if it lies outside. Paths are taken as [`resolve`]
-    /// takes them.
-    pub fn repo_path(&self, path: &Path) -> Option<String> {
-        repo_relative(&self.repo_root, path)
-    }
-}
+use crate::{BranchStage, Context, Profile, Rules, Skip};
 
 /// Where a file's stage came from (AC7), in order of precedence. Written to results in
 /// lowercase: `branch`, `profile`, `project`.

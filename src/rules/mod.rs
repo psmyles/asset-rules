@@ -13,7 +13,7 @@
 //! one house layout every tool uses.
 
 mod check;
-mod condition;
+pub(crate) mod condition;
 mod matching;
 mod read;
 mod write;
