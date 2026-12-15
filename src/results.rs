@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 use crate::file::write_replacing;
-use crate::rules::{Matched, Mode, Outcome, RulesRepo};
+use crate::rules::{Attribute, Condition, Matched, Mode, Operator, Outcome, RulesRepo};
 use crate::version::Version;
 
 /// The `schema` every results file names.
@@ -133,6 +133,36 @@ pub struct MatchedEntry {
     /// A `.meta` condition of a file without a `.meta` file: left out, so the others decided.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left_out: bool,
+}
+
+impl MatchedEntry {
+    /// The condition in words, as [`Condition::describe`] says it: `name ends with "_N"`.
+    pub fn describe(&self) -> String {
+        match (
+            Attribute::parse(&self.attribute),
+            Operator::parse(&self.operator),
+        ) {
+            (Some(attribute), Some(operator)) => Condition {
+                attribute,
+                property: self.property.clone(),
+                operator,
+                values: self.values.clone(),
+                ignore_case: self.ignore_case,
+                extra: Default::default(),
+            }
+            .describe(),
+            // Written by a newer checker: as it is.
+            _ => {
+                let values: Vec<String> = self.values.iter().map(Value::to_string).collect();
+                format!(
+                    "{} {} {}",
+                    self.attribute,
+                    self.operator,
+                    values.join(" or ")
+                )
+            }
+        }
+    }
 }
 
 /// One thing a rule found in a file, with plain-language text for the artist.

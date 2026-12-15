@@ -217,6 +217,18 @@ fn empty_values_are_written_as_null_not_left_out() {
 }
 
 #[test]
+fn a_matched_entry_in_words() {
+    let entry = &example_results().files[0].matched[0];
+    assert_eq!(entry.describe(), "name matches \"T_*_M*\"");
+    let newer = MatchedEntry {
+        attribute: "colour".to_owned(),
+        operator: "near".to_owned(),
+        ..entry.clone()
+    };
+    assert_eq!(newer.describe(), "colour near \"T_*_M*\"");
+}
+
+#[test]
 fn a_property_condition_and_a_left_out_one_are_written_as_such() {
     let entry = MatchedEntry {
         attribute: "property".to_owned(),
