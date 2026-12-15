@@ -413,6 +413,10 @@ pub struct CategoryRules {
     pub checker: String,
     /// Extensions, lower case and without the dot.
     pub formats: Vec<String>,
+    /// The catalog's default set the defaults started from, such as `unity`: the texts a set
+    /// words differently (why a rule matters in that engine) are that set's. `None`: the
+    /// catalog's own texts.
+    pub set: Option<String>,
     /// The category's own mode; `None` takes the project's.
     pub mode: Option<Mode>,
     /// A full setting for every rule in the catalog.

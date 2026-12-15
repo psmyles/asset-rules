@@ -303,3 +303,14 @@ fn warning_3_requires_lower_than_the_rules_need() {
         [ProblemKind::RequiresTooLow]
     );
 }
+
+#[test]
+fn a_set_the_checker_doesnt_offer() {
+    let problems = problems_with(|file| file["set"] = json!("unity"));
+    assert_eq!(kinds(&problems), [ProblemKind::BadCategoryFile]);
+    assert_eq!(problems[0].at, "set");
+    assert_eq!(
+        problems[0].message,
+        "\"unity\" isn't one of the default sets fire-cli offers for Textures (none)"
+    );
+}

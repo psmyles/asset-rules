@@ -207,3 +207,18 @@ fn save_writes_every_file_and_loads_back_the_same() {
         assert_eq!(written, fixture(file), "{file}");
     }
 }
+
+#[test]
+fn a_set_is_written_after_the_formats() {
+    let category = CategoryRules::parse(
+        r#"{"version": 3, "category": "models", "checker": "review3d-cli", "set": "unity",
+            "formats": ["fbx"], "defaults": {}, "types": []}"#,
+    )
+    .expect("parses");
+    assert_eq!(category.set.as_deref(), Some("unity"));
+    assert!(
+        category
+            .to_json(None)
+            .contains("  \"formats\": [\"fbx\"],\n  \"set\": \"unity\",\n  \"defaults\": {},\n")
+    );
+}

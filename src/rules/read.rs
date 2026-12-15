@@ -18,7 +18,7 @@ use crate::json::Node;
 const PROJECT_KEYS: &[&str] = &["version", "mode", "check", "skip", "requires", "categories"];
 const SKIP_KEYS: &[&str] = &["label", "conditions"];
 const CATEGORY_KEYS: &[&str] = &[
-    "version", "category", "checker", "formats", "mode", "defaults", "types",
+    "version", "category", "checker", "formats", "set", "mode", "defaults", "types",
 ];
 const TYPE_KEYS: &[&str] = &["name", "mode", "conditions", "changes"];
 const CONDITION_KEYS: &[&str] = &["attribute", "property", "operator", "values", "ignore_case"];
@@ -183,6 +183,7 @@ pub(super) fn category(source: &str) -> Result<CategoryRules, FileError> {
         category: text(fields.required("category")?, "category")?,
         checker: text(fields.required("checker")?, "checker")?,
         formats: texts(fields.required("formats")?, "formats")?,
+        set: fields.get("set").map(|n| text(n, "set")).transpose()?,
         mode: fields.get("mode").map(|n| mode(n, "mode")).transpose()?,
         defaults: fields
             .get("defaults")

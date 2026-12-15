@@ -63,8 +63,9 @@ pub enum ProblemKind {
     BadRequires,
     /// A category ID in `rules.json` that can't name a file, or is listed twice.
     BadCategoryList,
-    /// A category file whose `category` isn't its file's name, whose `checker` is empty, or whose
-    /// `formats` are empty, repeated or not lower-case extensions without the dot.
+    /// A category file whose `category` isn't its file's name, whose `checker` is empty, whose
+    /// `formats` are empty, repeated or not lower-case extensions without the dot (or not ones
+    /// the checker reads), or whose `set` the checker doesn't offer.
     BadCategoryFile,
     /// Warning 1: a rule the catalog has that `defaults` lacks. It's Off.
     RuleNotInDefaults,
@@ -596,6 +597,23 @@ fn against_catalog(category: &CategoryRules, catalog: &Catalog, out: &mut Out) {
                 format!("{} can't read \"{format}\" files", catalog.tool),
             );
         }
+    }
+    if let Some(set) = &category.set
+        && !provided.default_sets.contains(set)
+    {
+        let offered = if provided.default_sets.is_empty() {
+            "none".to_owned()
+        } else {
+            provided.default_sets.join(", ")
+        };
+        out.push(
+            ProblemKind::BadCategoryFile,
+            "set",
+            format!(
+                "\"{set}\" isn't one of the default sets {} offers for {} ({offered})",
+                catalog.tool, provided.name
+            ),
+        );
     }
     for (id, setting) in &category.defaults {
         setting_against(

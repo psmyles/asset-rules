@@ -67,6 +67,7 @@ impl CategoryRules {
                 ("category", Some(text(&self.category))),
                 ("checker", Some(text(&self.checker))),
                 ("formats", Some(texts(&self.formats))),
+                ("set", self.set.as_deref().map(text)),
                 ("mode", self.mode.map(|mode| text(mode.as_str()))),
                 ("defaults", Some(settings(&self.defaults, &order))),
                 ("types", Some(Node::Array(types))),
