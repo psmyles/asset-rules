@@ -1,8 +1,9 @@
 # asset-rules - Work Plan
 
-**Status, 14 December 2026:** 0.3.0 (rules format 3, catalog format 2, results version 2) is
-phase 1 of Lookout's build plan (psmyles/lookout, `docs/PLAN.md`), which replaces what follows.
-The rest of this file is the history of 0.1 and 0.2, whose formats 0.3.0 no longer reads.
+**Status, 16 December 2026:** `v0.3.0` (rules format 3, catalog format 2, results version 2) is
+tagged and used by fire-cli, review3d-cli and Lookout. It was phase 1 of Lookout's build plan
+(psmyles/lookout, `docs/PLAN.md`), which replaces what follows. The rest of this file is the
+history of 0.1 and 0.2, whose formats 0.3.0 no longer reads.
 
 # asset-rules - Work Plan
 
