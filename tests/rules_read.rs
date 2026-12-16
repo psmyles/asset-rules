@@ -124,7 +124,12 @@ fn another_version_is_refused_and_requires_still_says_what_to_update() {
     );
     let error = RulesRepo::load(&path).expect_err("version 4");
     assert!(matches!(error.error, FileError::Version(Some(ref v)) if v == "4"));
-    assert!(error.to_string().contains("is rules version 4"));
+    assert!(
+        error.to_string().contains(
+            "is rules version 4, newer than this tool reads (version 3); the tool may need updating"
+        ),
+        "{error}"
+    );
     let tool = ToolInfo {
         name: "fire-cli".to_owned(),
         version: "0.10.0".to_owned(),
@@ -132,12 +137,16 @@ fn another_version_is_refused_and_requires_still_says_what_to_update() {
     let finding = error.too_old(&tool).expect("too old");
     assert_eq!(finding.severity, Severity::Error);
 
-    // Today's rules (version 2) are refused the same way.
+    // Today's rules (version 2) are refused the same way, and said to be the older format.
     let path = dir.write("rules.json", &json!({"version": 2}).to_string());
-    assert!(matches!(
-        RulesRepo::load(&path).expect_err("version 2").error,
-        FileError::Version(Some(_))
-    ));
+    let error = RulesRepo::load(&path).expect_err("version 2");
+    assert!(matches!(error.error, FileError::Version(Some(_))));
+    assert!(
+        error
+            .to_string()
+            .contains("is rules version 2, an older format this tool doesn't read"),
+        "{error}"
+    );
     let path = dir.write("rules.json", "{}");
     assert!(matches!(
         RulesRepo::load(&path).expect_err("no version").error,

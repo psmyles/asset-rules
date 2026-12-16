@@ -562,11 +562,22 @@ impl fmt::Display for FileError {
                 f,
                 "has no \"version\"; this tool reads rules version {RULES_VERSION}"
             ),
-            FileError::Version(Some(found)) => write!(
-                f,
-                "is rules version {found}, but this tool reads version {RULES_VERSION}; the \
-                 tool may need updating"
-            ),
+            FileError::Version(Some(found)) => match found.parse::<u64>() {
+                Ok(older) if older < RULES_VERSION => write!(
+                    f,
+                    "is rules version {found}, an older format this tool doesn't read: it reads \
+                     rules version {RULES_VERSION}, so these rules need writing again in it"
+                ),
+                Ok(_) => write!(
+                    f,
+                    "is rules version {found}, newer than this tool reads (version \
+                     {RULES_VERSION}); the tool may need updating"
+                ),
+                Err(_) => write!(
+                    f,
+                    "is rules version {found}, but this tool reads version {RULES_VERSION}"
+                ),
+            },
             FileError::Shape { at, message } if at.is_empty() => f.write_str(message),
             FileError::Shape { at, message } => write!(f, "{at}: {message}"),
         }
